@@ -104,10 +104,26 @@ export function computeDynamicRenewalPricing(params: {
   renewalAmount: number;
 } {
   const { baseOrder, globalSettings, userRecord } = params;
-  const baseSubtotal = Number(baseOrder?.subtotal || baseOrder?.total || 0);
   const studentDiscountEnabled = globalSettings?.studentDiscountEnabled !== false;
   const dynamicPercent = Math.min(100, Math.max(0, Number(globalSettings?.studentDiscount ?? 30)));
   const isApprovedStudent = userRecord?.studentStatus === 'Approved';
+
+  let baseSubtotal = Number(baseOrder?.subtotal || baseOrder?.total || 0);
+
+  // For verified students, always calculate the discount off standard (originalPrice) rates
+  // so the 25% introductory price and the dynamic student discount never stack.
+  if (studentDiscountEnabled && isApprovedStudent && dynamicPercent > 0 && Array.isArray(baseOrder?.items) && baseOrder.items.length > 0) {
+    const standardTotal = baseOrder.items.reduce((sum: number, item: any) => {
+      const unitPrice =
+        item.originalPrice && Number(item.originalPrice) > 0
+          ? Number(item.originalPrice)
+          : Number(item.price || 0);
+      return sum + unitPrice * (Number(item.qty) || 1);
+    }, 0);
+    if (standardTotal > baseSubtotal) {
+      baseSubtotal = Math.round(standardTotal * 100) / 100;
+    }
+  }
 
   if (studentDiscountEnabled && isApprovedStudent && dynamicPercent > 0 && baseSubtotal > 0) {
     const studentDiscountApplied = Math.round(baseSubtotal * (dynamicPercent / 100) * 100) / 100;

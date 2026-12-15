@@ -1107,7 +1107,7 @@ const calculateNextDeliveryDatesCF = (baseDates = [], frequency = 'Delivery ever
  * Helper to compute recurring renewal amount with live dynamic Student Discount & ON/OFF toggle.
  */
 const computeDynamicRenewalPricingCF = async (db, baseOrder, globalSettings) => {
-  const baseSubtotal = Number(baseOrder.subtotal || baseOrder.total || 0);
+  let baseSubtotal = Number(baseOrder.subtotal || baseOrder.total || 0);
   const studentDiscountEnabled = globalSettings.studentDiscountEnabled !== false;
   const dynamicPercent = Math.min(100, Math.max(0, Number(globalSettings.studentDiscount ?? 30)));
 
@@ -1120,6 +1120,20 @@ const computeDynamicRenewalPricingCF = async (db, baseOrder, globalSettings) => 
       }
     } catch (err) {
       console.warn(`[Scheduler] Could not read user ${baseOrder.userId} for student discount:`, err.message);
+    }
+  }
+
+  // For verified students, apply dynamic discount strictly to standard menu rates (no 25% intro stacking)
+  if (studentDiscountEnabled && isApprovedStudent && dynamicPercent > 0 && Array.isArray(baseOrder.items) && baseOrder.items.length > 0) {
+    const standardTotal = baseOrder.items.reduce((sum, item) => {
+      const unitPrice =
+        item.originalPrice && Number(item.originalPrice) > 0
+          ? Number(item.originalPrice)
+          : Number(item.price || 0);
+      return sum + unitPrice * (Number(item.qty) || 1);
+    }, 0);
+    if (standardTotal > baseSubtotal) {
+      baseSubtotal = Math.round(standardTotal * 100) / 100;
     }
   }
 

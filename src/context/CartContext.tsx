@@ -39,6 +39,8 @@ interface CartContextType {
   cartCount: number;
   cartTotal: number;
   completedOrdersCount: number;
+  isStudentDiscountActive: boolean;
+  studentDiscountPercent: number;
   isCartOpen: boolean;
   setIsCartOpen: React.Dispatch<React.SetStateAction<boolean>>;
   checkoutData: CheckoutData;
@@ -53,6 +55,8 @@ const CartContext = createContext<CartContextType>({
   cartCount: 0,
   cartTotal: 0,
   completedOrdersCount: 0,
+  isStudentDiscountActive: false,
+  studentDiscountPercent: 30,
   isCartOpen: false,
   setIsCartOpen: () => {},
   checkoutData: {},
@@ -66,13 +70,36 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
   const [isCartOpen, setIsCartOpen] = useState(false);
   const [checkoutData, setCheckoutData] = useState<CheckoutData>({});
   const [completedOrdersCount, setCompletedOrdersCount] = useState<number>(0);
+  const [studentStatus, setStudentStatus] = useState<string>('');
+  const [studentDiscountEnabled, setStudentDiscountEnabled] = useState<boolean>(true);
+  const [studentDiscountPercent, setStudentDiscountPercent] = useState<number>(30);
   const { user } = useAuth();
   const router = useRouter();
+
+  // Listen to global student discount settings
+  useEffect(() => {
+    const unsubSettings = onSnapshot(
+      doc(db, 'settings', 'global'),
+      (snap) => {
+        if (snap.exists()) {
+          const data = snap.data() || {};
+          setStudentDiscountEnabled(data.studentDiscountEnabled !== false);
+          if (data.studentDiscount !== undefined) {
+            setStudentDiscountPercent(Number(data.studentDiscount));
+          }
+        }
+      },
+      (err) => {
+        console.warn('CartContext settings snapshot listener handled:', err.message);
+      }
+    );
+    return () => unsubSettings();
+  }, []);
 
   // Listen to Firestore cart when logged in
   useEffect(() => {
     if (!user) {
-      // Don't clear the cart for guests so they can continue adding items
+      setStudentStatus('');
       return;
     }
 
@@ -90,6 +117,7 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
       (docSnap) => {
         if (docSnap.exists()) {
           const userData = docSnap.data();
+          setStudentStatus(userData.studentStatus || '');
           if (guestCart && guestCart.length > 0) {
             // Found a guest cart after login! Merge/overwrite to Firestore
             setDoc(doc(db, 'users', user.uid), { cart: guestCart }, { merge: true }).catch(console.error);
@@ -123,7 +151,10 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
       (snap) => {
         const ordersData = snap.docs.map((doc) => doc.data());
         const successfulOrders = ordersData.filter(
-          (o) => o.status !== 'Cancelled' && o.status !== 'Pending Payment'
+          (o) =>
+            o.status !== 'Cancelled' &&
+            o.status !== 'Pending Payment' &&
+            o.status !== 'Payment Failed'
         );
         setCompletedOrdersCount(successfulOrders.length);
       },
@@ -218,10 +249,15 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
     updateCheckoutData((prev) => ({ ...prev, deliveryDates: [] }));
   };
 
+  const isStudentDiscountActive =
+    studentStatus === 'Approved' && studentDiscountEnabled && studentDiscountPercent > 0;
+
   const cartCount = cart.reduce((sum, item) => sum + item.qty, 0);
   const cartTotal = cart.reduce((sum, item) => {
     const activePrice =
-      completedOrdersCount >= 4 && item.originalPrice && item.originalPrice > 0
+      (completedOrdersCount >= 4 || isStudentDiscountActive) &&
+      item.originalPrice &&
+      item.originalPrice > 0
         ? item.originalPrice
         : item.price;
     return sum + activePrice * item.qty;
@@ -237,6 +273,8 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
         cartCount,
         cartTotal,
         completedOrdersCount,
+        isStudentDiscountActive,
+        studentDiscountPercent,
         isCartOpen,
         setIsCartOpen,
         checkoutData,

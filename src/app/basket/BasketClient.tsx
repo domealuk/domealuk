@@ -133,8 +133,16 @@ function CustomDatePicker({
 }
 
 export default function BasketClient() {
-  const { cart, updateQty, cartTotal, completedOrdersCount, checkoutData, setCheckoutData } =
-    useCart();
+  const {
+    cart,
+    updateQty,
+    cartTotal,
+    completedOrdersCount,
+    isStudentDiscountActive,
+    studentDiscountPercent,
+    checkoutData,
+    setCheckoutData,
+  } = useCart();
   const { user } = useAuth();
   const router = useRouter();
 
@@ -282,7 +290,7 @@ export default function BasketClient() {
               <div className="space-y-6">
                 {cart.map((item) => {
                   const isOriginalPriceApplied = !!(
-                    completedOrdersCount >= 4 &&
+                    (completedOrdersCount >= 4 || isStudentDiscountActive) &&
                     item.originalPrice &&
                     item.originalPrice > 0
                   );
@@ -306,7 +314,11 @@ export default function BasketClient() {
                         </h3>
                         <div className="flex flex-col items-start gap-1 mb-2 text-[#003b49] text-[15px]">
                           <p>{frequency}</p>
-                          {isOriginalPriceApplied ? (
+                          {isStudentDiscountActive ? (
+                            <p className="text-xs mt-0.5 text-[#8C6B28] font-600 bg-[#C39B54]/10 px-2 py-1 rounded border border-[#C39B54]/30">
+                              🎓 {studentDiscountPercent}% Student Discount applies automatically at checkout on standard price.
+                            </p>
+                          ) : isOriginalPriceApplied ? (
                             <p className="text-xs mt-0.5 text-amber-700 font-600 bg-amber-50 px-2 py-1 rounded border border-amber-100">
                               Original price applies because you have completed{' '}
                               {completedOrdersCount} orders.
@@ -457,13 +469,19 @@ export default function BasketClient() {
             <h2 className="font-800 text-xl text-[#11261a] mb-6">Your Order</h2>
 
             <div className="space-y-3 border-b border-border pb-5 mb-6">
-              {completedOrdersCount >= 4 &&
+              {isStudentDiscountActive ? (
+                <div className="bg-[#C39B54]/10 text-[#8C6B28] text-xs font-700 p-3 rounded-xl border border-[#C39B54]/30 leading-tight">
+                  🎓 Verified Student: {studentDiscountPercent}% Student Discount applies at checkout on standard prices (25% intro offer excluded).
+                </div>
+              ) : (
+                completedOrdersCount >= 4 &&
                 cart.some((item) => item.originalPrice && item.originalPrice > 0) && (
                   <div className="bg-amber-50 text-amber-800 text-xs font-700 p-3 rounded-xl border border-amber-100 leading-tight">
                     ⚠️ Original prices apply because you have completed {completedOrdersCount}{' '}
                     orders.
                   </div>
-                )}
+                )
+              )}
               <div className="flex justify-between text-muted-foreground">
                 <span>Subtotal</span>
                 <span>£{cartTotal.toFixed(2)}</span>

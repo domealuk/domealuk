@@ -394,7 +394,9 @@ function CheckoutClientContent({
       const checkoutItems = cart.map((item) => ({
         ...item,
         price:
-          completedOrdersCount >= 4 && item.originalPrice && item.originalPrice > 0
+          (completedOrdersCount >= 4 || isStudentVerified) &&
+          item.originalPrice &&
+          item.originalPrice > 0
             ? item.originalPrice
             : item.price,
       }));
@@ -1211,7 +1213,7 @@ function CheckoutClientContent({
               <div className="space-y-3 mb-5">
                 {cart.map((item) => {
                   const isOriginalPriceApplied = !!(
-                    completedOrdersCount >= 4 &&
+                    (completedOrdersCount >= 4 || isStudentVerified) &&
                     item.originalPrice &&
                     item.originalPrice > 0
                   );
@@ -1293,7 +1295,15 @@ function CheckoutClientContent({
                     </label>
                   )}
 
-                  {completedOrdersCount >= 4 &&
+                  {isStudentVerified && studentDiscountPercentage > 0 ? (
+                    <div className="bg-[#C39B54]/10 text-[#8C6B28] text-[11px] font-800 px-3 py-2.5 rounded-lg flex items-start gap-1.5 shadow-sm border border-[#C39B54]/30 mb-4">
+                      <span className="text-sm">🎓</span>
+                      <span>
+                        Student Plan Active: {studentDiscountPercentage}% Student Discount applies
+                        to standard menu prices (no 25% intro promo stacking).
+                      </span>
+                    </div>
+                  ) : completedOrdersCount >= 4 &&
                   cart.some((item) => item.originalPrice && item.originalPrice > 0) ? (
                     <div className="bg-amber-50 text-amber-800 text-[11px] font-800 px-3 py-2.5 rounded-lg flex items-start gap-1.5 shadow-sm border border-amber-100 mb-4">
                       <span className="text-sm">⚠️</span>

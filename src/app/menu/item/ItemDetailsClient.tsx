@@ -18,7 +18,7 @@ export default function ItemDetailsClient() {
   const [extras, setExtras] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
 
-  const { cart, addToCart, updateQty, cartCount, cartTotal } = useCart();
+  const { cart, addToCart, updateQty, cartCount, cartTotal, isStudentDiscountActive, studentDiscountPercent } = useCart();
 
   useEffect(() => {
     const fetchData = async () => {
@@ -98,7 +98,12 @@ export default function ItemDetailsClient() {
     );
   }
 
-  const activePrice = item.price > 0 ? item.price : (item.originalPrice || 0);
+  const activePrice =
+    isStudentDiscountActive && item.originalPrice > 0
+      ? item.originalPrice
+      : item.price > 0
+        ? item.price
+        : (item.originalPrice || 0);
   const itemQtyInCart = cart.find(c => c.id === item.id)?.qty || 0;
 
   return (
@@ -150,7 +155,7 @@ export default function ItemDetailsClient() {
 
                {/* Price Section */}
                <div className="flex items-end gap-3 mb-2">
-                  {item.originalPrice > 0 && (
+                  {!isStudentDiscountActive && item.originalPrice > 0 && item.originalPrice !== activePrice && (
                     <span className="text-2xl font-700 text-muted-foreground line-through opacity-60">£{item.originalPrice.toFixed(2)}</span>
                   )}
                   <span className="text-4xl font-900 text-[#C39B54]">£{activePrice.toFixed(2)}</span>
@@ -162,7 +167,11 @@ export default function ItemDetailsClient() {
                   )}
                </div>
                
-               {item.offerText ? (
+               {isStudentDiscountActive ? (
+                 <p className="text-sm font-700 text-[#8C6B28] bg-[#C39B54]/10 border border-[#C39B54]/30 px-3 py-2 rounded-xl mb-10 w-fit">
+                   🎓 {studentDiscountPercent}% Student Discount applies automatically at checkout
+                 </p>
+               ) : item.offerText ? (
                  <p className="text-sm font-600 text-primary mb-10">{item.offerText}</p>
                ) : (
                  <div className="mb-10"></div>
@@ -186,10 +195,11 @@ export default function ItemDetailsClient() {
                {/* Add Main Item Action */}
                <div className="flex flex-col gap-3 mb-2">
                  <button onClick={() => {
+                    const baseIntroPrice = item.price > 0 ? item.price : (item.originalPrice || 0);
                     const added = addToCart({ 
                       id: item.id, 
                       name: item.name, 
-                      price: activePrice, 
+                      price: baseIntroPrice, 
                       ...(item.originalPrice ? { originalPrice: item.originalPrice } : {}) 
                     });
                     if(added) {

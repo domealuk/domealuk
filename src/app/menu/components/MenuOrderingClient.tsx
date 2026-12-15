@@ -99,6 +99,8 @@ export default function MenuOrderingClient({ hideExtras = false }: MenuOrderingC
     cartCount,
     cartTotal,
     completedOrdersCount,
+    isStudentDiscountActive,
+    studentDiscountPercent,
     isCartOpen,
     setIsCartOpen,
   } = useCart();
@@ -287,10 +289,19 @@ export default function MenuOrderingClient({ hideExtras = false }: MenuOrderingC
               }
             };
             const assignedDate = getDeliveryDateForIndex(index);
-            const hasDiscountPrice = item.price > 0;
-            const activePrice = hasDiscountPrice ? item.price : item.originalPrice || 0;
+            const useStandardPrice =
+              isStudentDiscountActive && item.originalPrice != null && item.originalPrice > 0;
+            const hasDiscountPrice = !useStandardPrice && item.price > 0;
+            const activePrice = useStandardPrice
+              ? item.originalPrice!
+              : item.price > 0
+                ? item.price
+                : item.originalPrice || 0;
             const showStrikethrough =
-              hasDiscountPrice && item.originalPrice != null && item.originalPrice > 0;
+              !useStandardPrice &&
+              hasDiscountPrice &&
+              item.originalPrice != null &&
+              item.originalPrice > 0;
 
             return (
               <div key={item.id} className="relative flex flex-col h-full">
@@ -352,13 +363,22 @@ export default function MenuOrderingClient({ hideExtras = false }: MenuOrderingC
                             📅 Delivery Date: {assignedDate}
                           </span>
                         </div>
-                        <div className="bg-green-50 text-green-700 text-[10px] font-800 px-2 py-1.5 rounded flex items-start gap-1 shadow-sm border border-green-100 leading-tight">
-                          <span className="text-xs">🎉</span>
-                          <span>
-                            {globalSettings.discount}% off your first {globalSettings.count}{' '}
-                            deliveries, applied automatically. Pause or cancel anytime.
-                          </span>
-                        </div>
+                        {isStudentDiscountActive ? (
+                          <div className="bg-[#C39B54]/10 text-[#8C6B28] text-[10px] font-800 px-2 py-1.5 rounded flex items-start gap-1 shadow-sm border border-[#C39B54]/30 leading-tight">
+                            <span className="text-xs">🎓</span>
+                            <span>
+                              {studentDiscountPercent}% Student Discount applies at checkout on standard menu price.
+                            </span>
+                          </div>
+                        ) : (
+                          <div className="bg-green-50 text-green-700 text-[10px] font-800 px-2 py-1.5 rounded flex items-start gap-1 shadow-sm border border-green-100 leading-tight">
+                            <span className="text-xs">🎉</span>
+                            <span>
+                              {globalSettings.discount}% off your first {globalSettings.count}{' '}
+                              deliveries, applied automatically. Pause or cancel anytime.
+                            </span>
+                          </div>
+                        )}
                       </div>
                     )}
 
@@ -497,11 +517,12 @@ export default function MenuOrderingClient({ hideExtras = false }: MenuOrderingC
                           .join(',');
                         const cartItemId = `${item.id}-${configKey}`;
 
+                        const baseIntroPrice = item.price > 0 ? item.price : item.originalPrice || 0;
                         const added = addToCart({
                           id: item.id,
                           cartItemId,
                           name: item.name,
-                          price: activePrice + extraPrice,
+                          price: baseIntroPrice + extraPrice,
                           originalPrice: item.originalPrice
                             ? item.originalPrice + extraPrice
                             : undefined,
@@ -655,10 +676,25 @@ export default function MenuOrderingClient({ hideExtras = false }: MenuOrderingC
                   <div className="flex justify-between items-start gap-4 mb-4">
                     <h2 className="text-3xl md:text-4xl font-900 text-foreground leading-tight tracking-tight">{quickViewItem.item.name}</h2>
                     <div className="flex flex-row items-center gap-3 shrink-0 pt-1">
-                      {quickViewItem.item.originalPrice! > 0 && quickViewItem.item.originalPrice !== (quickViewItem.item.price > 0 ? quickViewItem.item.price : (quickViewItem.item.originalPrice || 0)) && (
-                        <span className="text-xl font-700 text-muted-foreground line-through opacity-60">£{quickViewItem.item.originalPrice!.toFixed(2)}</span>
-                      )}
-                      <span className="text-2xl md:text-3xl font-900 text-[#C39B54]">£{(quickViewItem.item.price > 0 ? quickViewItem.item.price : (quickViewItem.item.originalPrice || 0)).toFixed(2)}</span>
+                      {!isStudentDiscountActive &&
+                        quickViewItem.item.originalPrice! > 0 &&
+                        quickViewItem.item.originalPrice !==
+                          (quickViewItem.item.price > 0
+                            ? quickViewItem.item.price
+                            : quickViewItem.item.originalPrice || 0) && (
+                          <span className="text-xl font-700 text-muted-foreground line-through opacity-60">
+                            £{quickViewItem.item.originalPrice!.toFixed(2)}
+                          </span>
+                        )}
+                      <span className="text-2xl md:text-3xl font-900 text-[#C39B54]">
+                        £
+                        {(isStudentDiscountActive && quickViewItem.item.originalPrice! > 0
+                          ? quickViewItem.item.originalPrice!
+                          : quickViewItem.item.price > 0
+                            ? quickViewItem.item.price
+                            : quickViewItem.item.originalPrice || 0
+                        ).toFixed(2)}
+                      </span>
                     </div>
                   </div>
                   
@@ -789,7 +825,7 @@ export default function MenuOrderingClient({ hideExtras = false }: MenuOrderingC
               ) : (
                 cart.map((cItem) => {
                   const isOriginalPriceApplied = !!(
-                    completedOrdersCount >= 4 &&
+                    (completedOrdersCount >= 4 || isStudentDiscountActive) &&
                     cItem.originalPrice &&
                     cItem.originalPrice > 0
                   );
@@ -854,13 +890,19 @@ export default function MenuOrderingClient({ hideExtras = false }: MenuOrderingC
 
             {cart.length > 0 && (
               <div className="p-4 border-t border-border space-y-3 bg-white">
-                {completedOrdersCount >= 4 &&
+                {isStudentDiscountActive ? (
+                  <div className="bg-[#C39B54]/10 text-[#8C6B28] text-[11px] font-700 p-2.5 rounded-xl border border-[#C39B54]/30 leading-tight">
+                    🎓 Verified Student: {studentDiscountPercent}% Student Discount applies at checkout on standard prices.
+                  </div>
+                ) : (
+                  completedOrdersCount >= 4 &&
                   cart.some((item) => item.originalPrice && item.originalPrice > 0) && (
                     <div className="bg-amber-50 text-amber-800 text-[11px] font-700 p-2.5 rounded-xl border border-amber-100 leading-tight">
                       ⚠️ Original prices apply because you have completed {completedOrdersCount}{' '}
                       orders.
                     </div>
-                  )}
+                  )
+                )}
                 <div className="flex justify-between text-sm">
                   <span className="text-muted-foreground">Subtotal ({cartCount} items)</span>
                   <span className="font-700 tabular-nums">£{cartTotal.toFixed(2)}</span>
