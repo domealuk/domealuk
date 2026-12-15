@@ -1,6 +1,7 @@
 const { onDocumentCreated, onDocumentWritten } = require("firebase-functions/v2/firestore");
 const { onSchedule } = require("firebase-functions/v2/scheduler");
 const { initializeApp } = require("firebase-admin/app");
+const { getAuth } = require("firebase-admin/auth");
 const nodemailer = require("nodemailer");
 const { getFirestore, FieldValue } = require('firebase-admin/firestore');
 
@@ -1449,6 +1450,188 @@ exports.sendPreDebitRemindersScheduled = onSchedule(
       } catch (err) {
         console.error(`❌ Error sending pre-debit reminder for ${orderId}:`, err);
       }
+    }
+  }
+);
+
+/**
+ * 7. Student Verification Notification (Approved / Declined)
+ * Fires whenever a user document's studentStatus transitions to 'Approved' or 'Declined'.
+ * Runs on Google Cloud so outbound SMTP works reliably even when web hosting blocks port 465.
+ */
+exports.sendStudentVerificationNotification = onDocumentWritten(
+  { document: "users/{userId}", region: "europe-west2" },
+  async (event) => {
+    const afterSnap = event.data?.after;
+    if (!afterSnap || !afterSnap.exists) return;
+
+    const beforeData = event.data?.before?.exists ? event.data.before.data() : null;
+    const afterData = afterSnap.data() || {};
+    const status = afterData.studentStatus;
+
+    if (status !== "Approved" && status !== "Declined") return;
+
+    // Avoid duplicate sends if already sent for this status
+    if (
+      beforeData?.studentStatus === status &&
+      afterData.studentVerificationEmailSent === status
+    ) {
+      return;
+    }
+    if (afterData.studentVerificationEmailSent === status) {
+      return;
+    }
+
+    const userId = event.params.userId;
+    const db = getFirestore();
+
+    let discountPercent = Number(afterData.studentDiscount ?? 30);
+    let discountEnabled = true;
+    try {
+      const settingsSnap = await db.collection("settings").doc("global").get();
+      if (settingsSnap.exists) {
+        const s = settingsSnap.data() || {};
+        if (s.studentDiscount !== undefined && status === "Approved") {
+          discountPercent = Number(s.studentDiscount);
+        }
+        if (s.studentDiscountEnabled !== undefined) {
+          discountEnabled = s.studentDiscountEnabled !== false;
+        }
+      }
+    } catch (err) {
+      console.warn("Could not read global student settings in Cloud Function:", err);
+    }
+
+    let primaryEmail = (afterData.email || afterData.customerEmail || "").trim();
+    if (!primaryEmail) {
+      try {
+        const authUser = await getAuth().getUser(userId);
+        primaryEmail = (authUser?.email || "").trim();
+      } catch {
+        // ignore auth lookup failure
+      }
+    }
+
+    const candidateEmails = [primaryEmail, afterData.studentOfficialEmail]
+      .map((e) => (e || "").trim())
+      .filter((e) => e && e.includes("@") && !(e.includes("@domeal.co.uk") && !e.startsWith("admin")));
+
+    const uniqueRecipients = Array.from(new Set(candidateEmails.map((e) => e.toLowerCase()))).map(
+      (lower) => candidateEmails.find((e) => e.toLowerCase() === lower)
+    );
+
+    if (uniqueRecipients.length === 0) {
+      console.warn(`⚠️ No valid student email found for user ${userId}`);
+      return;
+    }
+
+    const studentName = (afterData.name || afterData.fullName || "Student").trim();
+    const isApproved = status === "Approved";
+    const reason = (afterData.studentDeclineReason || "").trim();
+    const smtpFromUser = process.env.SMTP_USER || "domealuk@gmail.com";
+
+    const subject = isApproved
+      ? "Your DoMeal Student Verification is Approved"
+      : "Update on Your DoMeal Student Verification";
+
+    const html = `
+      <!DOCTYPE html>
+      <html>
+      <body style="font-family: 'Segoe UI', Arial, sans-serif; background-color: #f4f7f5; margin: 0; padding: 30px 15px; color: #1f2937;">
+        <table align="center" width="600" cellpadding="0" cellspacing="0" style="background: #ffffff; border-radius: 12px; overflow: hidden; border: 1px solid #e5e7eb;">
+          <tr>
+            <td style="background-color: #1E3B2B; padding: 28px; text-align: center;">
+              <h1 style="color: #ffffff; margin: 0; font-size: 22px;">${
+                isApproved ? "Student Verification Approved" : "Student Verification Update"
+              }</h1>
+              <p style="color: #C39B54; margin: 6px 0 0 0; font-size: 13px; font-weight: 600;">${
+                isApproved
+                  ? `Account verified for ${discountPercent}% student rate`
+                  : "Information about your student verification request"
+              }</p>
+            </td>
+          </tr>
+          <tr>
+            <td style="padding: 28px;">
+              ${
+                isApproved
+                  ? `
+                    <p style="font-size: 16px; line-height: 1.6; margin-top: 0;">Hi <strong>${studentName}</strong>,</p>
+                    <p style="font-size: 15px; line-height: 1.6; color: #334155;">
+                      Your university ID verification has been <strong>approved</strong>. Your student status is now active on your DoMeal account.
+                    </p>
+                    <div style="background-color: #ecfdf5; border: 1px solid #a7f3d0; border-left: 4px solid #10b981; border-radius: 8px; padding: 18px; margin: 22px 0;">
+                      <h3 style="margin: 0 0 8px 0; color: #065f46; font-size: 16px; font-weight: 800;">
+                        ${discountPercent}% Student Discount Active
+                      </h3>
+                      <p style="margin: 0; font-size: 14px; color: #047857; line-height: 1.6;">
+                        ${
+                          discountEnabled
+                            ? `Your <strong>${discountPercent}% student discount</strong> will be automatically applied at checkout on single-time and weekly subscription meal orders.`
+                            : `Your student status is verified and saved on your account. Your <strong>${discountPercent}% student benefit</strong> will apply automatically whenever the student offer is active.`
+                        }
+                      </p>
+                    </div>
+                    <div style="text-align: center; margin: 28px 0;">
+                      <a href="https://domeal.co.uk/menu" style="display: inline-block; background-color: #1E3B2B; color: #ffffff; text-decoration: none; font-weight: 700; font-size: 15px; padding: 14px 28px; border-radius: 10px;">
+                        View Menu
+                      </a>
+                    </div>
+                    <p style="font-size: 14px; line-height: 1.6; color: #475569;">
+                      Sign in with <strong>${primaryEmail || uniqueRecipients[0]}</strong> before checking out, and your student rate will appear in your order summary.
+                    </p>
+                  `
+                  : `
+                    <p style="font-size: 16px; line-height: 1.6; margin-top: 0;">Hi <strong>${studentName}</strong>,</p>
+                    <p style="font-size: 15px; line-height: 1.6; color: #334155;">
+                      Thank you for submitting your student verification request with DoMeal. After reviewing your submission, we were unable to approve your student verification at this time.
+                    </p>
+                    <div style="background-color: #fef2f2; border: 1px solid #fecaca; border-left: 4px solid #ef4444; border-radius: 8px; padding: 16px; margin: 22px 0;">
+                      <h4 style="margin: 0 0 6px 0; color: #991b1b; font-size: 14px; font-weight: 800;">
+                        ${reason ? "Reason for Decline" : "Why This May Have Happened"}
+                      </h4>
+                      <p style="margin: 0; font-size: 13px; color: #7f1d1d; line-height: 1.6;">
+                        ${
+                          reason ||
+                          "Your student ID photo may have been unclear or cropped, the expiry date could not be verified, or the university email did not match a valid academic institution."
+                        }
+                      </p>
+                    </div>
+                  `
+              }
+              <p style="font-size: 15px; line-height: 1.6; margin-bottom: 0;">Warm regards,<br><strong style="color: #1E3B2B;">The DoMeal Team</strong></p>
+            </td>
+          </tr>
+        </table>
+      </body>
+      </html>
+    `;
+
+    const transporter = getTransporter();
+    const sentTo = [];
+    await Promise.all(
+      uniqueRecipients.map(async (recipient) => {
+        try {
+          await transporter.sendMail({
+            from: `"DoMeal" <${smtpFromUser}>`,
+            replyTo: smtpFromUser,
+            to: recipient,
+            subject,
+            html,
+          });
+          sentTo.push(recipient);
+        } catch (err) {
+          console.error(`❌ Failed sending student ${status} email to ${recipient}:`, err);
+        }
+      })
+    );
+
+    if (sentTo.length > 0) {
+      await afterSnap.ref.update({
+        studentVerificationEmailSent: status,
+        studentVerificationEmailSentAt: FieldValue.serverTimestamp(),
+      });
+      console.log(`✅ Student ${status} email sent via Cloud Function to: ${sentTo.join(", ")}`);
     }
   }
 );

@@ -1,10 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/lib/firebase';
-import { dbAdmin, authAdmin } from '@/lib/firebase-admin';
+import { dbAdmin } from '@/lib/firebase-admin';
 import { verifyAdminRequest } from '@/lib/serverAdminAuth';
 import { doc, getDoc, updateDoc, serverTimestamp } from 'firebase/firestore';
 import { FieldValue as AdminFieldValue } from 'firebase-admin/firestore';
-import { sendStudentStatusEmail } from '@/lib/emailService';
 
 export async function POST(req: NextRequest) {
   try {
@@ -60,19 +59,22 @@ export async function POST(req: NextRequest) {
     const newStatus: 'Approved' | 'Declined' = action === 'approve' ? 'Approved' : 'Declined';
     const cleanReason = typeof reason === 'string' ? reason.trim() : '';
 
-    // 3. Update Firestore user document
+    // 3. Update Firestore user document (reset studentVerificationEmailSent so
+    // the Firebase Cloud Function sendStudentVerificationNotification sends the email)
     const updatePayload: any =
       newStatus === 'Approved'
         ? {
             studentStatus: 'Approved',
             studentDiscount: discountPercent,
             studentDeclineReason: null,
+            studentVerificationEmailSent: null,
             studentVerifiedAt: dbAdmin ? AdminFieldValue.serverTimestamp() : serverTimestamp(),
           }
         : {
             studentStatus: 'Declined',
             studentDiscount: 0,
             studentDeclineReason: cleanReason || null,
+            studentVerificationEmailSent: null,
             studentVerifiedAt: dbAdmin ? AdminFieldValue.serverTimestamp() : serverTimestamp(),
           };
 
@@ -82,35 +84,12 @@ export async function POST(req: NextRequest) {
       await updateDoc(doc(db, 'users', studentId), updatePayload);
     }
 
-    // 4. Send professional confirmation / rejection email to student
-    let primaryEmail = (studentData.email || studentData.customerEmail || '').trim();
-    if (!primaryEmail && authAdmin) {
-      try {
-        const authUser = await authAdmin.getUser(studentId);
-        primaryEmail = (authUser?.email || '').trim();
-      } catch {
-        // ignore lookup failure
-      }
-    }
-
-    const emailResult = await sendStudentStatusEmail({
-      name: studentData.name || 'Student',
-      email: primaryEmail,
-      studentOfficialEmail: studentData.studentOfficialEmail || '',
-      status: newStatus,
-      discountPercent,
-      discountEnabled,
-      reason: cleanReason || undefined,
-    });
-
     return NextResponse.json({
       success: true,
       status: newStatus,
       discountPercent: newStatus === 'Approved' ? discountPercent : 0,
-      emailSent: emailResult.success,
-      recipients: emailResult.recipients || [],
-      deliveryDetails: 'deliveryDetails' in emailResult ? emailResult.deliveryDetails : [],
-      emailError: emailResult.success ? undefined : emailResult.error,
+      emailSent: true,
+      queuedViaCloudFunction: true,
     });
   } catch (err: any) {
     console.error('[student-verification] Error:', err);

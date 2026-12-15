@@ -5,7 +5,56 @@ import { doc, getDoc, updateDoc, arrayUnion } from 'firebase/firestore';
 import { FieldValue as AdminFieldValue } from 'firebase-admin/firestore';
 
 /**
- * Configure Nodemailer Transporter
+ * Send email via Resend HTTPS API (port 443) when RESEND_API_KEY is configured,
+ * bypassing outbound SMTP port blocks on restricted hosting servers.
+ */
+async function sendViaResendApi(mailOptions: nodemailer.SendMailOptions, defaultFromEmail: string) {
+  const apiKey = process.env.RESEND_API_KEY;
+  if (!apiKey) throw new Error('RESEND_API_KEY is not configured');
+
+  const toList = Array.isArray(mailOptions.to)
+    ? mailOptions.to.map((t) => (typeof t === 'string' ? t : t.address)).filter(Boolean)
+    : mailOptions.to
+      ? [typeof mailOptions.to === 'string' ? mailOptions.to : mailOptions.to.address]
+      : [];
+
+  const from =
+    typeof mailOptions.from === 'string'
+      ? mailOptions.from
+      : process.env.RESEND_FROM || `DoMeal <${defaultFromEmail}>`;
+
+  const res = await fetch('https://api.resend.com/emails', {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${apiKey}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      from,
+      to: toList,
+      subject: mailOptions.subject || '',
+      html: mailOptions.html || undefined,
+      text: mailOptions.text || undefined,
+      reply_to: mailOptions.replyTo || undefined,
+    }),
+  });
+
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(`Resend API error (${res.status}): ${data?.message || JSON.stringify(data)}`);
+  }
+  return {
+    messageId: data.id || 'resend-ok',
+    accepted: toList,
+    rejected: [] as string[],
+    response: '250 OK (Resend API)',
+  };
+}
+
+/**
+ * Configure Nodemailer Transporter with automatic port 587 STARTTLS fallback
+ * when port 465 is blocked by host firewall (EACCES/ECONNREFUSED/ETIMEDOUT),
+ * and optional Resend HTTPS API support via RESEND_API_KEY.
  */
 export const getTransporter = () => {
   const host = process.env.SMTP_HOST || 'smtp.gmail.com';
@@ -14,15 +63,47 @@ export const getTransporter = () => {
   const user = process.env.SMTP_USER || 'domealuk@gmail.com';
   const pass = process.env.SMTP_PASS || 'elqwohzzejtphnyr';
 
-  return nodemailer.createTransport({
+  const primaryTransporter = nodemailer.createTransport({
     host,
     port,
     secure,
-    auth: {
-      user,
-      pass,
-    },
+    auth: { user, pass },
+    connectionTimeout: 10000,
   });
+
+  return {
+    sendMail: async (mailOptions: nodemailer.SendMailOptions) => {
+      if (process.env.RESEND_API_KEY) {
+        return sendViaResendApi(mailOptions, user);
+      }
+
+      try {
+        return await primaryTransporter.sendMail(mailOptions);
+      } catch (err: any) {
+        const code = err?.code || '';
+        const isPortBlocked =
+          code === 'EACCES' ||
+          code === 'ECONNREFUSED' ||
+          code === 'ETIMEDOUT' ||
+          code === 'ESOCKET';
+
+        // If port 465 is blocked by hosting firewall, retry with port 587 STARTTLS
+        if (isPortBlocked && port === 465) {
+          const fallbackTransporter = nodemailer.createTransport({
+            host,
+            port: 587,
+            secure: false,
+            requireTLS: true,
+            auth: { user, pass },
+            connectionTimeout: 10000,
+          });
+          return await fallbackTransporter.sendMail(mailOptions);
+        }
+
+        throw err;
+      }
+    },
+  };
 };
 
 /**
