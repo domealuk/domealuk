@@ -10,11 +10,15 @@ import {
   PoundSterling,
   Calendar,
   HelpCircle,
+  Trash2,
 } from 'lucide-react';
 import { collection, onSnapshot, query, orderBy, getDoc, doc } from 'firebase/firestore';
 import { db } from '@/lib/firebase';
 import { useAuth } from '@/context/AuthContext';
-import { isAdminEmail } from '@/lib/adminAuth';
+import { isAdminEmail, isSuperAdminEmail } from '@/lib/adminAuth';
+import { adminDeleteDoc, adminGetCollection } from '@/lib/adminFirestore';
+import SuperAdminDeleteModal from '@/components/admin/SuperAdminDeleteModal';
+import { toast } from 'sonner';
 import { isOrderPaid, isOrderCountableInRevenue } from '@/lib/orderHelpers';
 
 const defaultSlotNames: Record<string, string> = {
@@ -42,6 +46,25 @@ export default function AdminPaymentsClient() {
   const [selectedOrder, setSelectedOrder] = useState<any | null>(null);
   const [slotNames, setSlotNames] = useState<Record<string, string>>(defaultSlotNames);
   const { user } = useAuth();
+  const isSuperAdmin = isSuperAdminEmail(user?.email);
+  const [deletingTx, setDeletingTx] = useState<any | null>(null);
+  const [isDeletingTx, setIsDeletingTx] = useState(false);
+
+  const handleConfirmDeleteTx = async () => {
+    if (!deletingTx) return;
+    setIsDeletingTx(true);
+    try {
+      await adminDeleteDoc('orders', deletingTx.id);
+      setOrders((prev) => prev.filter((o) => o.id !== deletingTx.id));
+      if (selectedOrder?.id === deletingTx.id) setSelectedOrder(null);
+      toast.success(`Transaction ${deletingTx.id} deleted.`);
+      setDeletingTx(null);
+    } catch (err: any) {
+      toast.error(`Failed to delete transaction: ${err?.message || 'Error'}`);
+    } finally {
+      setIsDeletingTx(false);
+    }
+  };
 
   useEffect(() => {
     if (!user || !isAdminEmail(user.email)) return;
@@ -63,20 +86,52 @@ export default function AdminPaymentsClient() {
     };
     fetchSlots();
 
-    const q = query(collection(db, 'orders'), orderBy('createdAt', 'desc'));
-    const unsub = onSnapshot(
-      q,
-      (snap) => {
-        setOrders(snap.docs.map((d) => ({ id: d.id, ...d.data() })));
-        setLoading(false);
-      },
-      (err) => {
-        console.warn('AdminPaymentsClient snapshot handled:', err.message);
-        setLoading(false);
-      }
-    );
+    let cancelled = false;
+    let unsub: (() => void) | undefined;
 
-    return () => unsub();
+    const toMillis = (ts: any) => {
+      if (!ts) return 0;
+      if (typeof ts?.toDate === 'function') return ts.toDate().getTime();
+      const parsed = new Date(ts).getTime();
+      return Number.isNaN(parsed) ? 0 : parsed;
+    };
+
+    const loadOrders = async () => {
+      try {
+        const adminDocs = await adminGetCollection<any>('orders');
+        if (!cancelled && Array.isArray(adminDocs)) {
+          adminDocs.sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
+          setOrders(adminDocs);
+          setLoading(false);
+          return;
+        }
+      } catch (err) {
+        console.warn('AdminPaymentsClient adminGetCollection fallback to snapshot:', err);
+      }
+
+      if (cancelled) return;
+      const q = query(collection(db, 'orders'), orderBy('createdAt', 'desc'));
+      unsub = onSnapshot(
+        q,
+        (snap) => {
+          if (!cancelled) {
+            setOrders(snap.docs.map((d) => ({ id: d.id, ...d.data() })));
+            setLoading(false);
+          }
+        },
+        (err) => {
+          console.warn('AdminPaymentsClient snapshot handled:', err.message);
+          if (!cancelled) setLoading(false);
+        }
+      );
+    };
+
+    loadOrders();
+
+    return () => {
+      cancelled = true;
+      if (unsub) unsub();
+    };
   }, [user]);
 
   // Calculations for KPI Cards
@@ -153,8 +208,10 @@ export default function AdminPaymentsClient() {
   }, [orders, search, paymentFilter, typeFilter]);
 
   const formatDate = (ts: any) => {
-    if (!ts?.toDate) return 'N/A';
-    return ts.toDate().toLocaleString('en-GB', {
+    if (!ts) return 'N/A';
+    const date = typeof ts?.toDate === 'function' ? ts.toDate() : new Date(ts);
+    if (Number.isNaN(date.getTime())) return 'N/A';
+    return date.toLocaleString('en-GB', {
       dateStyle: 'medium',
       timeStyle: 'short',
     });
@@ -451,12 +508,24 @@ export default function AdminPaymentsClient() {
 
                       {/* Actions */}
                       <td className="px-4 py-3 text-center whitespace-nowrap">
-                        <button
-                          onClick={() => setSelectedOrder(o)}
-                          className="p-1.5 text-blue-600 bg-blue-50 hover:bg-blue-100 rounded-lg transition-colors border border-blue-200"
-                        >
-                          <Eye size={15} />
-                        </button>
+                        <div className="inline-flex items-center justify-center gap-1.5">
+                          <button
+                            onClick={() => setSelectedOrder(o)}
+                            className="p-1.5 text-blue-600 bg-blue-50 hover:bg-blue-100 rounded-lg transition-colors border border-blue-200 cursor-pointer"
+                            title="View Details"
+                          >
+                            <Eye size={15} />
+                          </button>
+                          {isSuperAdmin && (
+                            <button
+                              onClick={() => setDeletingTx(o)}
+                              className="p-1.5 text-red-600 bg-red-50 hover:bg-red-600 hover:text-white rounded-lg transition-colors border border-red-200 cursor-pointer"
+                              title="Delete Transaction"
+                            >
+                              <Trash2 size={15} />
+                            </button>
+                          )}
+                        </div>
                       </td>
                     </tr>
                   );
@@ -770,6 +839,13 @@ export default function AdminPaymentsClient() {
           </div>
         </div>
       )}
+      <SuperAdminDeleteModal
+        isOpen={Boolean(deletingTx)}
+        itemLabel={deletingTx ? `Transaction ${deletingTx.id}` : undefined}
+        isDeleting={isDeletingTx}
+        onCancel={() => setDeletingTx(null)}
+        onConfirm={handleConfirmDeleteTx}
+      />
     </div>
   );
 }

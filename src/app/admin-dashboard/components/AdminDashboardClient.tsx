@@ -18,7 +18,8 @@ import { collection, query, orderBy, limit, onSnapshot, getDoc, doc } from 'fire
 import { db } from '@/lib/firebase';
 import { useAuth } from '@/context/AuthContext';
 import { isAdminEmail } from '@/lib/adminAuth';
-import { isOrderPaid, isOrderCountableInRevenue } from '@/lib/orderHelpers';
+import { isOrderPaid, isOrderCountableInRevenue, parseFirestoreDate, getTimestampMillis } from '@/lib/orderHelpers';
+import { adminGetCollection } from '@/lib/adminFirestore';
 import TestMenuToggleCard from '@/components/admin/TestMenuToggleCard';
 
 const OrderVolumeChart = dynamic(() => import('./OrderVolumeChart'), { ssr: false });
@@ -69,30 +70,58 @@ export default function AdminDashboardClient() {
     };
     fetchSlots();
 
-    const q = query(collection(db, 'orders'), orderBy('createdAt', 'desc'), limit(100));
-    const unsub = onSnapshot(
-      q,
-      (snap) => {
-        const fetched = snap.docs.map((doc) => ({
-          id: doc.id,
-          ...doc.data(),
-        }));
-        setLiveOrders(fetched);
-        setLoading(false);
-      },
-      (err) => {
-        console.warn('AdminDashboardClient orders snapshot handled:', err.message);
-        setLoading(false);
+    let cancelled = false;
+    let unsub: (() => void) | undefined;
+
+    const loadOrders = async () => {
+      try {
+        const adminOrders = await adminGetCollection<any>('orders');
+        if (!cancelled && Array.isArray(adminOrders)) {
+          adminOrders.sort((a, b) => getTimestampMillis(b.createdAt) - getTimestampMillis(a.createdAt));
+          setLiveOrders(adminOrders.slice(0, 100));
+          setLoading(false);
+          return;
+        }
+      } catch (err) {
+        console.warn('AdminDashboardClient adminGetCollection fallback:', err);
       }
-    );
-    return () => unsub();
+
+      if (cancelled) return;
+      const q = query(collection(db, 'orders'), orderBy('createdAt', 'desc'), limit(100));
+      unsub = onSnapshot(
+        q,
+        (snap) => {
+          if (!cancelled) {
+            const fetched = snap.docs.map((doc) => ({
+              id: doc.id,
+              ...doc.data(),
+            }));
+            setLiveOrders(fetched);
+            setLoading(false);
+          }
+        },
+        (err) => {
+          console.warn('AdminDashboardClient orders snapshot handled:', err.message);
+          if (!cancelled) setLoading(false);
+        }
+      );
+    };
+
+    loadOrders();
+    return () => {
+      cancelled = true;
+      if (unsub) unsub();
+    };
   }, [user]);
 
   const todayStart = new Date();
   todayStart.setHours(0, 0, 0, 0);
 
   const validOrders = liveOrders.filter((o) => isOrderCountableInRevenue(o));
-  const ordersToday = validOrders.filter((o) => o.createdAt && o.createdAt.toDate() >= todayStart);
+  const ordersToday = validOrders.filter((o) => {
+    const d = parseFirestoreDate(o.createdAt);
+    return d !== null && d >= todayStart;
+  });
   const revenueToday = ordersToday.reduce((sum, o) => sum + (o.total || 0), 0);
   const pendingOrders = validOrders.filter((o) =>
     ['Order Received', 'Preparing', 'Pending'].includes(o.status || 'Order Received')
@@ -354,11 +383,10 @@ export default function AdminDashboardClient() {
                     </span>
                   </td>
                   <td className="px-4 py-3 text-muted-foreground text-xs tabular-nums whitespace-nowrap">
-                    {order.createdAt?.toDate
-                      ? order.createdAt
-                          .toDate()
-                          .toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-                      : 'N/A'}
+                    {parseFirestoreDate(order.createdAt)?.toLocaleTimeString([], {
+                      hour: '2-digit',
+                      minute: '2-digit',
+                    }) || 'N/A'}
                   </td>
                   <td className="px-4 py-3">
                     <button
@@ -397,11 +425,10 @@ export default function AdminDashboardClient() {
                 </h2>
                 <p className="text-xs text-muted-foreground mt-0.5">
                   Placed on{' '}
-                  {selectedOrder.createdAt?.toDate
-                    ? selectedOrder.createdAt
-                        .toDate()
-                        .toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'short' })
-                    : 'N/A'}
+                  {parseFirestoreDate(selectedOrder.createdAt)?.toLocaleString('en-GB', {
+                    dateStyle: 'medium',
+                    timeStyle: 'short',
+                  }) || 'N/A'}
                 </p>
               </div>
               <button
@@ -624,10 +651,10 @@ export default function AdminDashboardClient() {
                     {(
                       selectedOrder.subtotal ||
                       (selectedOrder.total || 0) +
-                        (selectedOrder.discountApplied || 0) +
-                        (selectedOrder.studentDiscountApplied || 0) +
-                        (selectedOrder.walletApplied || 0) -
-                        (selectedOrder.dabbaFeeApplied ? selectedOrder.dabbaFee || 12.0 : 0)
+                      (selectedOrder.discountApplied || 0) +
+                      (selectedOrder.studentDiscountApplied || 0) +
+                      (selectedOrder.walletApplied || 0) -
+                      (selectedOrder.dabbaFeeApplied ? selectedOrder.dabbaFee || 12.0 : 0)
                     ).toFixed(2)}
                   </span>
                 </div>

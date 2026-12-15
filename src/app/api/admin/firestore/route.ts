@@ -33,6 +33,54 @@ function hydrateSentinels(value: any): any {
   return value;
 }
 
+function serializeTimestamps(value: any): any {
+  if (value === null || value === undefined) return value;
+  if (typeof value?.toDate === 'function') {
+    return value.toDate().toISOString();
+  }
+  if (Array.isArray(value)) return value.map(serializeTimestamps);
+  if (typeof value === 'object') {
+    const out: Record<string, any> = {};
+    for (const [k, v] of Object.entries(value)) {
+      out[k] = serializeTimestamps(v);
+    }
+    return out;
+  }
+  return value;
+}
+
+export async function GET(req: NextRequest) {
+  try {
+    if (!dbAdmin) {
+      return NextResponse.json(
+        { error: 'Firebase Admin SDK not initialized on server' },
+        { status: 503 }
+      );
+    }
+
+    const authResult = await verifyAdminRequest(req, false);
+    if (!authResult.ok) {
+      return authResult.response;
+    }
+
+    const collection = req.nextUrl.searchParams.get('collection') || '';
+    if (!collection || !ALLOWED_COLLECTIONS.has(collection)) {
+      return NextResponse.json({ error: `Collection "${collection}" is not permitted` }, { status: 403 });
+    }
+
+    const snap = await dbAdmin.collection(collection).get();
+    const docs = snap.docs.map((d: any) => ({
+      id: d.id,
+      ...serializeTimestamps(d.data()),
+    }));
+
+    return NextResponse.json({ success: true, docs });
+  } catch (err: any) {
+    console.error('Admin Firestore GET proxy error:', err);
+    return NextResponse.json({ error: err.message || 'Server error' }, { status: 500 });
+  }
+}
+
 export async function POST(req: NextRequest) {
   try {
     if (!dbAdmin) {

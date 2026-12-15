@@ -102,3 +102,25 @@ export function isActiveSubscriptionPlan(order: any): boolean {
       (order.stripeSubscriptionId && order.subscriptionStatus !== 'cancelled')
   );
 }
+
+/**
+ * Parses a Firestore Timestamp, ISO string, number, or Date into a Date instance.
+ */
+export function parseFirestoreDate(ts: any): Date | null {
+  if (!ts) return null;
+  if (typeof ts?.toDate === 'function') return ts.toDate();
+  if (ts instanceof Date) return Number.isNaN(ts.getTime()) ? null : ts;
+  if (typeof ts === 'object' && typeof ts.seconds === 'number') {
+    return new Date(ts.seconds * 1000);
+  }
+  const parsed = new Date(ts);
+  return Number.isNaN(parsed.getTime()) ? null : parsed;
+}
+
+/**
+ * Returns epoch milliseconds for sorting Firestore Timestamps or serialized ISO dates.
+ */
+export function getTimestampMillis(ts: any): number {
+  const date = parseFirestoreDate(ts);
+  return date ? date.getTime() : 0;
+}

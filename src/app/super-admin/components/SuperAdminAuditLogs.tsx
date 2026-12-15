@@ -13,7 +13,10 @@ import {
   ShoppingBag,
   CreditCard,
   Settings,
+  Trash2,
 } from 'lucide-react';
+import SuperAdminDeleteModal from '@/components/admin/SuperAdminDeleteModal';
+import { toast } from 'sonner';
 
 interface AuditLogEntry {
   id: string;
@@ -83,9 +86,10 @@ const INITIAL_LOGS: AuditLogEntry[] = [
 ];
 
 export default function SuperAdminAuditLogs() {
-  const [logs] = useState<AuditLogEntry[]>(INITIAL_LOGS);
+  const [logs, setLogs] = useState<AuditLogEntry[]>(INITIAL_LOGS);
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<string>('All');
+  const [deletingLog, setDeletingLog] = useState<AuditLogEntry | null>(null);
 
   const filteredLogs = logs.filter((log) => {
     const matchesSearch =
@@ -161,6 +165,7 @@ export default function SuperAdminAuditLogs() {
                 <th className="py-3 px-4">Action Executed</th>
                 <th className="py-3 px-4">Category</th>
                 <th className="py-3 px-4">Action Details</th>
+                <th className="py-3 px-4 text-right">Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-border">
@@ -193,12 +198,32 @@ export default function SuperAdminAuditLogs() {
                   <td className="py-3.5 px-4 text-gray-600 font-medium leading-relaxed max-w-md">
                     {entry.details}
                   </td>
+                  <td className="py-3.5 px-4 text-right">
+                    <button
+                      onClick={() => setDeletingLog(entry)}
+                      className="p-1.5 rounded-lg text-red-600 bg-red-50 hover:bg-red-600 hover:text-white border border-red-200 transition-colors cursor-pointer"
+                      title="Delete Audit Log"
+                    >
+                      <Trash2 size={14} />
+                    </button>
+                  </td>
                 </tr>
               ))}
             </tbody>
           </table>
         </div>
       </div>
+      <SuperAdminDeleteModal
+        isOpen={Boolean(deletingLog)}
+        itemLabel={deletingLog ? `${deletingLog.action} (${deletingLog.id})` : undefined}
+        onCancel={() => setDeletingLog(null)}
+        onConfirm={() => {
+          if (!deletingLog) return;
+          setLogs((prev) => prev.filter((l) => l.id !== deletingLog.id));
+          toast.success(`Audit log ${deletingLog.id} deleted.`);
+          setDeletingLog(null);
+        }}
+      />
     </div>
   );
 }

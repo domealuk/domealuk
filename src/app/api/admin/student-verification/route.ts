@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/lib/firebase';
-import { dbAdmin } from '@/lib/firebase-admin';
+import { dbAdmin, authAdmin } from '@/lib/firebase-admin';
 import { verifyAdminRequest } from '@/lib/serverAdminAuth';
 import { doc, getDoc, updateDoc, serverTimestamp } from 'firebase/firestore';
 import { FieldValue as AdminFieldValue } from 'firebase-admin/firestore';
@@ -22,36 +22,35 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // 1. Fetch global student discount configuration
+    // 1 & 2. Fetch global student discount configuration and student user record in parallel
     let discountPercent = 30;
     let discountEnabled = true;
+    let studentData: any = null;
 
     if (dbAdmin) {
-      const settingsSnap = await dbAdmin.collection('settings').doc('global').get();
+      const [settingsSnap, userSnap] = await Promise.all([
+        dbAdmin.collection('settings').doc('global').get(),
+        dbAdmin.collection('users').doc(studentId).get(),
+      ]);
       if (settingsSnap.exists) {
         const s = settingsSnap.data() || {};
         if (s.studentDiscount !== undefined) discountPercent = Number(s.studentDiscount);
         if (s.studentDiscountEnabled !== undefined) discountEnabled = s.studentDiscountEnabled !== false;
       }
-    } else {
-      const settingsSnap = await getDoc(doc(db, 'settings', 'global'));
-      if (settingsSnap.exists()) {
-        const s = settingsSnap.data() || {};
-        if (s.studentDiscount !== undefined) discountPercent = Number(s.studentDiscount);
-        if (s.studentDiscountEnabled !== undefined) discountEnabled = s.studentDiscountEnabled !== false;
-      }
-    }
-
-    // 2. Fetch student user record
-    let studentData: any = null;
-    if (dbAdmin) {
-      const userSnap = await dbAdmin.collection('users').doc(studentId).get();
       if (!userSnap.exists) {
         return NextResponse.json({ error: 'Student account not found' }, { status: 404 });
       }
       studentData = userSnap.data();
     } else {
-      const userSnap = await getDoc(doc(db, 'users', studentId));
+      const [settingsSnap, userSnap] = await Promise.all([
+        getDoc(doc(db, 'settings', 'global')),
+        getDoc(doc(db, 'users', studentId)),
+      ]);
+      if (settingsSnap.exists()) {
+        const s = settingsSnap.data() || {};
+        if (s.studentDiscount !== undefined) discountPercent = Number(s.studentDiscount);
+        if (s.studentDiscountEnabled !== undefined) discountEnabled = s.studentDiscountEnabled !== false;
+      }
       if (!userSnap.exists()) {
         return NextResponse.json({ error: 'Student account not found' }, { status: 404 });
       }
@@ -84,9 +83,19 @@ export async function POST(req: NextRequest) {
     }
 
     // 4. Send professional confirmation / rejection email to student
+    let primaryEmail = (studentData.email || studentData.customerEmail || '').trim();
+    if (!primaryEmail && authAdmin) {
+      try {
+        const authUser = await authAdmin.getUser(studentId);
+        primaryEmail = (authUser?.email || '').trim();
+      } catch {
+        // ignore lookup failure
+      }
+    }
+
     const emailResult = await sendStudentStatusEmail({
       name: studentData.name || 'Student',
-      email: studentData.email || '',
+      email: primaryEmail,
       studentOfficialEmail: studentData.studentOfficialEmail || '',
       status: newStatus,
       discountPercent,
@@ -100,6 +109,7 @@ export async function POST(req: NextRequest) {
       discountPercent: newStatus === 'Approved' ? discountPercent : 0,
       emailSent: emailResult.success,
       recipients: emailResult.recipients || [],
+      deliveryDetails: 'deliveryDetails' in emailResult ? emailResult.deliveryDetails : [],
       emailError: emailResult.success ? undefined : emailResult.error,
     });
   } catch (err: any) {

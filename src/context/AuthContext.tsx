@@ -23,7 +23,8 @@ interface AuthContextType {
     password: string,
     name: string,
     phone: string,
-    referredBy?: string
+    referredBy?: string,
+    dob?: string
   ) => Promise<any>;
   resetPassword: (email: string) => Promise<void>;
   logout: () => Promise<void>;
@@ -77,7 +78,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const login = async (email: string, password: string) => {
-    await signInWithEmailAndPassword(auth, email, password);
+    await signInWithEmailAndPassword(auth, email.trim().toLowerCase(), password);
   };
 
   const signup = async (
@@ -85,13 +86,17 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     password: string,
     name: string,
     phone: string,
-    referredBy?: string
+    referredBy?: string,
+    dob?: string
   ) => {
+    const normalizedEmail = email.trim().toLowerCase();
     let credential;
     try {
-      credential = await createUserWithEmailAndPassword(auth, email, password);
+      credential = await createUserWithEmailAndPassword(auth, normalizedEmail, password);
     } catch (err: any) {
-      console.error('createUserWithEmailAndPassword failed:', err);
+      if (err?.code !== 'auth/email-already-in-use' && err?.code !== 'auth/weak-password') {
+        console.warn('createUserWithEmailAndPassword failed:', err?.code || err);
+      }
       throw err;
     }
 
@@ -106,11 +111,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       const generatedCode = Math.random().toString(36).substring(2, 8).toUpperCase();
 
       await setDoc(doc(db, 'users', credential.user.uid), {
-        name,
-        email,
+        name: name.trim(),
+        email: normalizedEmail,
         phone,
+        dob: dob || null,
         referralCode: generatedCode,
-        referredBy: referredBy || null,
+        referredBy: referredBy?.trim() || null,
         walletBalance: 0,
         createdAt: serverTimestamp(),
       });

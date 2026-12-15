@@ -26,6 +26,7 @@ import {
 import { collection, query, where, onSnapshot } from 'firebase/firestore';
 import { db } from '@/lib/firebase';
 import { isAdminEmail, isSuperAdminEmail, getTimeGreeting } from '@/lib/adminAuth';
+import { adminGetCollection } from '@/lib/adminFirestore';
 import { useAuth } from '@/context/AuthContext';
 import { useRouter } from 'next/navigation';
 import SuperAdminLayout from '@/app/super-admin/components/SuperAdminLayout';
@@ -114,42 +115,88 @@ export default function AdminLayout({ children, activeRoute }: AdminLayoutProps)
       fetch('/api/cron/send-pre-debit-reminders', { method: 'POST' }).catch(() => { });
     }
 
-    // Only count orders that are explicitly 'Order Received' or 'Pending' or 'Preparing' or 'Confirmed'
-    // Alternatively, just count everything that isn't 'Delivered' or 'Cancelled'
-    const q = query(collection(db, 'orders'));
-    const unsub = onSnapshot(
-      q,
-      (snap) => {
-        let count = 0;
-        snap.docs.forEach((doc) => {
-          const data = doc.data();
-          if (data.status !== 'Delivered' && data.status !== 'Cancelled') {
-            count++;
-          }
-        });
-        setPendingOrders(count);
-      },
-      (err) => {
-        console.warn('AdminLayout orders snapshot handled:', err.message);
+    let cancelled = false;
+    let unsub: (() => void) | undefined;
+
+    const loadOrdersCount = async () => {
+      try {
+        const docs = await adminGetCollection<any>('orders');
+        if (!cancelled && Array.isArray(docs)) {
+          const count = docs.filter(
+            (data) => data.status !== 'Delivered' && data.status !== 'Cancelled'
+          ).length;
+          setPendingOrders(count);
+          return;
+        }
+      } catch (err) {
+        console.warn('AdminLayout orders adminGetCollection fallback:', err);
       }
-    );
-    return () => unsub();
+
+      if (cancelled) return;
+      // Only count orders that are explicitly 'Order Received' or 'Pending' or 'Preparing' or 'Confirmed'
+      // Alternatively, just count everything that isn't 'Delivered' or 'Cancelled'
+      const q = query(collection(db, 'orders'));
+      unsub = onSnapshot(
+        q,
+        (snap) => {
+          if (cancelled) return;
+          let count = 0;
+          snap.docs.forEach((doc) => {
+            const data = doc.data();
+            if (data.status !== 'Delivered' && data.status !== 'Cancelled') {
+              count++;
+            }
+          });
+          setPendingOrders(count);
+        },
+        (err) => {
+          console.warn('AdminLayout orders snapshot handled:', err.message);
+        }
+      );
+    };
+
+    loadOrdersCount();
+    return () => {
+      cancelled = true;
+      if (unsub) unsub();
+    };
   }, [user]);
 
   React.useEffect(() => {
     if (!user || !isAdminEmail(user.email)) return;
 
-    const q = query(collection(db, 'users'), where('studentStatus', '==', 'Pending'));
-    const unsub = onSnapshot(
-      q,
-      (snap) => {
-        setPendingStudents(snap.size);
-      },
-      (err) => {
-        console.warn('AdminLayout student approvals snapshot handled:', err.message);
+    let cancelled = false;
+    let unsub: (() => void) | undefined;
+
+    const loadStudentsCount = async () => {
+      try {
+        const docs = await adminGetCollection<any>('users');
+        if (!cancelled && Array.isArray(docs)) {
+          setPendingStudents(docs.filter((u) => u.studentStatus === 'Pending').length);
+          return;
+        }
+      } catch (err) {
+        console.warn('AdminLayout students adminGetCollection fallback:', err);
       }
-    );
-    return () => unsub();
+
+      if (cancelled) return;
+      const q = query(collection(db, 'users'), where('studentStatus', '==', 'Pending'));
+      unsub = onSnapshot(
+        q,
+        (snap) => {
+          if (!cancelled) setPendingStudents(snap.size);
+        },
+        (err) => {
+          console.warn('AdminLayout student approvals snapshot handled:', err.message);
+        }
+      );
+    };
+
+    loadStudentsCount();
+    return () => {
+      cancelled = true;
+      if (unsub) unsub();
+    };
   }, [user]);
 
   React.useEffect(() => {
@@ -169,23 +216,42 @@ export default function AdminLayout({ children, activeRoute }: AdminLayoutProps)
     window.addEventListener('domeal-corporate-updated', updateBadgeCount);
     window.addEventListener('storage', updateBadgeCount);
 
+    let cancelled = false;
     let unsub = () => { };
-    try {
-      const q = query(collection(db, 'corporateInquiries'), where('status', '==', 'New'));
-      unsub = onSnapshot(
-        q,
-        (snap) => {
-          if (!snap.empty) {
-            setPendingCorporate(snap.size);
-          }
-        },
-        (_err) => {
-          // Graceful fallback to local storage
+
+    const loadCorpCount = async () => {
+      try {
+        const docs = await adminGetCollection<any>('corporateInquiries');
+        if (!cancelled && Array.isArray(docs)) {
+          const newCount = docs.filter((i) => i.status === 'New').length;
+          if (newCount > 0) setPendingCorporate(newCount);
+          return;
         }
-      );
-    } catch (_err) { }
+      } catch (_err) {
+        // Fallback to snapshot/local storage
+      }
+
+      if (cancelled) return;
+      try {
+        const q = query(collection(db, 'corporateInquiries'), where('status', '==', 'New'));
+        unsub = onSnapshot(
+          q,
+          (snap) => {
+            if (!cancelled && !snap.empty) {
+              setPendingCorporate(snap.size);
+            }
+          },
+          (_err) => {
+            // Graceful fallback to local storage
+          }
+        );
+      } catch (_err) { }
+    };
+
+    loadCorpCount();
 
     return () => {
+      cancelled = true;
       window.removeEventListener('domeal-corporate-updated', updateBadgeCount);
       window.removeEventListener('storage', updateBadgeCount);
       unsub();
@@ -293,9 +359,8 @@ export default function AdminLayout({ children, activeRoute }: AdminLayoutProps)
           )}
           <button
             onClick={() => setCollapsed(!collapsed)}
-            className={`hidden lg:flex p-1 rounded-lg hover:bg-white/10 text-white/70 hover:text-white transition-colors shrink-0 cursor-pointer ${
-              collapsed ? 'absolute right-1 top-1/2 -translate-y-1/2' : 'p-1.5'
-            }`}
+            className={`hidden lg:flex p-1 rounded-lg hover:bg-white/10 text-white/70 hover:text-white transition-colors shrink-0 cursor-pointer ${collapsed ? 'absolute right-1 top-1/2 -translate-y-1/2' : 'p-1.5'
+              }`}
             title={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
           >
             <ChevronLeft

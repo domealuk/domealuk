@@ -7,6 +7,7 @@ import { isSuperAdminEmail } from '@/lib/adminAuth';
 import { useRouter } from 'next/navigation';
 import { useAuth } from '@/context/AuthContext';
 import { getAdminAuthHeaders } from '@/lib/adminFirestore';
+import SuperAdminDeleteModal from '@/components/admin/SuperAdminDeleteModal';
 import { toast } from 'sonner';
 import {
   Globe,
@@ -308,12 +309,58 @@ export default function AdminSeoPage() {
     toast.success('Added new AI RAG Knowledge FAQ!');
   };
 
+  const [pendingDelete, setPendingDelete] = useState<{
+    type: 'aiFaq' | 'keyword' | 'page';
+    id?: string;
+    index?: number;
+    label: string;
+  } | null>(null);
+  const [isDeletingItem, setIsDeletingItem] = useState(false);
+
+  const handleConfirmDelete = async () => {
+    if (!pendingDelete) return;
+    setIsDeletingItem(true);
+    try {
+      let nextSeo = { ...seo };
+      if (pendingDelete.type === 'aiFaq') {
+        nextSeo.aiFaqs = (seo.aiFaqs || DEFAULT_AI_FAQS).filter((f) => f.id !== pendingDelete.id);
+      } else if (pendingDelete.type === 'keyword') {
+        nextSeo.keywordsRanking = (seo.keywordsRanking || []).filter((k) => k.id !== pendingDelete.id);
+      } else if (pendingDelete.type === 'page' && pendingDelete.index !== undefined) {
+        nextSeo.pages = seo.pages.filter((_, i) => i !== pendingDelete.index);
+      }
+
+      const headers = await getAdminAuthHeaders();
+      const res = await fetch('/api/seo', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(nextSeo),
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err.error || 'Failed to delete SEO item.');
+      }
+
+      setSeo(nextSeo);
+      if (pendingDelete.type === 'page' && pendingDelete.index !== undefined) {
+        setSelectedPageIndex(Math.max(0, pendingDelete.index - 1));
+      }
+      toast.success(`Deleted "${pendingDelete.label}" permanently.`);
+      setPendingDelete(null);
+    } catch (err: any) {
+      toast.error(err?.message || 'Failed to delete item.');
+    } finally {
+      setIsDeletingItem(false);
+    }
+  };
+
   const handleDeleteAiFaq = (id: string) => {
-    setSeo((prev) => ({
-      ...prev,
-      aiFaqs: (prev.aiFaqs || DEFAULT_AI_FAQS).filter((f) => f.id !== id),
-    }));
-    toast.info('AI Knowledge FAQ removed.');
+    const item = (seo.aiFaqs || DEFAULT_AI_FAQS).find((f) => f.id === id);
+    setPendingDelete({
+      type: 'aiFaq',
+      id,
+      label: item?.question || 'AI Knowledge FAQ',
+    });
   };
 
   const handleResetLlmsTxt = () => {
@@ -391,11 +438,12 @@ export default function AdminSeoPage() {
 
   // Delete Keyword
   const handleDeleteKeyword = (id: string) => {
-    setSeo((prev) => ({
-      ...prev,
-      keywordsRanking: (prev.keywordsRanking || []).filter((k) => k.id !== id),
-    }));
-    toast.info('Target keyword removed.');
+    const item = (seo.keywordsRanking || []).find((k) => k.id === id);
+    setPendingDelete({
+      type: 'keyword',
+      id,
+      label: item?.keyword || 'Target Keyword',
+    });
   };
 
   // Update Existing Keyword
@@ -494,12 +542,12 @@ export default function AdminSeoPage() {
   };
 
   const deletePage = (index: number) => {
-    if (confirm('Delete this page SEO configuration?')) {
-      const updated = seo.pages.filter((_, i) => i !== index);
-      setSeo({ ...seo, pages: updated });
-      setSelectedPageIndex(Math.max(0, index - 1));
-      toast.info('Page SEO entry removed.');
-    }
+    const page = seo.pages[index];
+    setPendingDelete({
+      type: 'page',
+      index,
+      label: page?.name || page?.path || `Page #${index + 1}`,
+    });
   };
 
   // AI Bots toggle
@@ -2950,5 +2998,16 @@ export default function AdminSeoPage() {
       </div>
   );
 
-  return <SuperAdminLayout activeTab="seo">{pageContent}</SuperAdminLayout>;
+  return (
+    <SuperAdminLayout activeTab="seo">
+      {pageContent}
+      <SuperAdminDeleteModal
+        isOpen={Boolean(pendingDelete)}
+        itemLabel={pendingDelete?.label}
+        isDeleting={isDeletingItem}
+        onCancel={() => setPendingDelete(null)}
+        onConfirm={handleConfirmDelete}
+      />
+    </SuperAdminLayout>
+  );
 }

@@ -1,10 +1,13 @@
 'use client';
 import React, { useState, useEffect } from 'react';
-import { Search, Filter, CheckCircle, Package, FileText, Download } from 'lucide-react';
+import { Search, Filter, CheckCircle, Package, FileText, Download, Trash2 } from 'lucide-react';
 import { collection, query, where, orderBy, onSnapshot, getDoc, doc } from 'firebase/firestore';
 import { db } from '@/lib/firebase';
 import { useAuth } from '@/context/AuthContext';
-import { isAdminEmail } from '@/lib/adminAuth';
+import { isAdminEmail, isSuperAdminEmail } from '@/lib/adminAuth';
+import { adminDeleteDoc, adminGetCollection } from '@/lib/adminFirestore';
+import { parseFirestoreDate, getTimestampMillis } from '@/lib/orderHelpers';
+import SuperAdminDeleteModal from '@/components/admin/SuperAdminDeleteModal';
 import { toast } from 'sonner';
 import {
   exportDeliveriesToPdf,
@@ -25,6 +28,24 @@ export default function AdminHistoryClient() {
   const [search, setSearch] = useState('');
   const [slotNames, setSlotNames] = useState<Record<string, string>>(defaultSlotNames);
   const { user } = useAuth();
+  const isSuperAdmin = isSuperAdminEmail(user?.email);
+  const [deletingOrder, setDeletingOrder] = useState<any | null>(null);
+  const [isDeletingOrder, setIsDeletingOrder] = useState(false);
+
+  const handleConfirmDeleteOrder = async () => {
+    if (!deletingOrder) return;
+    setIsDeletingOrder(true);
+    try {
+      await adminDeleteDoc('orders', deletingOrder.id);
+      setOrders((prev) => prev.filter((o) => o.id !== deletingOrder.id));
+      toast.success(`Order ${deletingOrder.id} deleted.`);
+      setDeletingOrder(null);
+    } catch (err: any) {
+      toast.error(`Failed to delete order: ${err?.message || 'Error'}`);
+    } finally {
+      setIsDeletingOrder(false);
+    }
+  };
 
   useEffect(() => {
     if (!user || !isAdminEmail(user.email)) return;
@@ -46,24 +67,51 @@ export default function AdminHistoryClient() {
     };
     fetchSlots();
 
-    // Only fetch Completed/Delivered orders for history
-    const q = query(collection(db, 'orders'), where('status', '==', 'Delivered'));
-    const unsub = onSnapshot(
-      q,
-      (snap) => {
-        const fetched = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
-        fetched.sort(
-          (a: any, b: any) => (b.createdAt?.toMillis?.() || 0) - (a.createdAt?.toMillis?.() || 0)
-        );
-        setOrders(fetched);
-        setLoading(false);
-      },
-      (err) => {
-        console.warn('AdminHistoryClient snapshot handled:', err.message);
-        setLoading(false);
+    let cancelled = false;
+    let unsub: (() => void) | undefined;
+
+    const loadDeliveredOrders = async () => {
+      try {
+        const adminOrders = await adminGetCollection<any>('orders');
+        if (!cancelled && Array.isArray(adminOrders)) {
+          const delivered = adminOrders
+            .filter((o) => o.status === 'Delivered')
+            .sort((a, b) => getTimestampMillis(b.createdAt) - getTimestampMillis(a.createdAt));
+          setOrders(delivered);
+          setLoading(false);
+          return;
+        }
+      } catch (err) {
+        console.warn('AdminHistoryClient adminGetCollection fallback:', err);
       }
-    );
-    return () => unsub();
+
+      if (cancelled) return;
+      // Only fetch Completed/Delivered orders for history
+      const q = query(collection(db, 'orders'), where('status', '==', 'Delivered'));
+      unsub = onSnapshot(
+        q,
+        (snap) => {
+          if (!cancelled) {
+            const fetched = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+            fetched.sort(
+              (a: any, b: any) => getTimestampMillis(b.createdAt) - getTimestampMillis(a.createdAt)
+            );
+            setOrders(fetched);
+            setLoading(false);
+          }
+        },
+        (err) => {
+          console.warn('AdminHistoryClient snapshot handled:', err.message);
+          if (!cancelled) setLoading(false);
+        }
+      );
+    };
+
+    loadDeliveredOrders();
+    return () => {
+      cancelled = true;
+      if (unsub) unsub();
+    };
   }, [user]);
 
   const filtered = orders.filter((o) => {
@@ -80,10 +128,9 @@ export default function AdminHistoryClient() {
       datePart = order.deliveryDates.join(', ');
     } else if (order.deliveryDate) {
       datePart = order.deliveryDate;
-    } else if (order.createdAt?.toDate) {
-      datePart = order.createdAt.toDate().toLocaleDateString('en-GB');
     } else {
-      datePart = 'Date N/A';
+      const created = parseFirestoreDate(order.createdAt);
+      datePart = created ? created.toLocaleDateString('en-GB') : 'Date N/A';
     }
 
     const slotPart = slotNames[order.deliverySlot] || order.deliverySlot || '';
@@ -216,18 +263,23 @@ export default function AdminHistoryClient() {
                 <th className="text-left px-5 py-3 text-xs font-700 text-muted-foreground uppercase">
                   Total
                 </th>
+                {isSuperAdmin && (
+                  <th className="text-right px-5 py-3 text-xs font-700 text-muted-foreground uppercase">
+                    Actions
+                  </th>
+                )}
               </tr>
             </thead>
             <tbody className="divide-y divide-border">
               {loading ? (
                 <tr>
-                  <td colSpan={5} className="px-5 py-12 text-center text-muted-foreground">
+                  <td colSpan={isSuperAdmin ? 6 : 5} className="px-5 py-12 text-center text-muted-foreground">
                     Loading history...
                   </td>
                 </tr>
               ) : filtered.length === 0 ? (
                 <tr>
-                  <td colSpan={5} className="px-5 py-12 text-center text-muted-foreground">
+                  <td colSpan={isSuperAdmin ? 6 : 5} className="px-5 py-12 text-center text-muted-foreground">
                     No completed orders found.
                   </td>
                 </tr>
@@ -259,13 +311,22 @@ export default function AdminHistoryClient() {
                       {order.items?.map((i: any) => `${i.qty}x ${i.name}`).join(', ')}
                     </td>
                     <td className="px-5 py-4 text-muted-foreground whitespace-nowrap text-xs">
-                      {order.createdAt?.toDate
-                        ? order.createdAt.toDate().toLocaleDateString('en-GB')
-                        : 'Unknown'}
+                      {parseFirestoreDate(order.createdAt)?.toLocaleDateString('en-GB') || 'Unknown'}
                     </td>
                     <td className="px-5 py-4 font-700 tabular-nums text-foreground">
                       £{(order.total || 0).toFixed(2)}
                     </td>
+                    {isSuperAdmin && (
+                      <td className="px-5 py-4 text-right">
+                        <button
+                          onClick={() => setDeletingOrder(order)}
+                          className="p-1.5 rounded-lg text-red-600 bg-red-50 hover:bg-red-600 hover:text-white border border-red-200 transition-colors cursor-pointer"
+                          title="Delete Order"
+                        >
+                          <Trash2 size={15} />
+                        </button>
+                      </td>
+                    )}
                   </tr>
                 ))
               )}
@@ -273,6 +334,13 @@ export default function AdminHistoryClient() {
           </table>
         </div>
       </div>
+      <SuperAdminDeleteModal
+        isOpen={Boolean(deletingOrder)}
+        itemLabel={deletingOrder ? `Order ${deletingOrder.id}` : undefined}
+        isDeleting={isDeletingOrder}
+        onCancel={() => setDeletingOrder(null)}
+        onConfirm={handleConfirmDeleteOrder}
+      />
     </div>
   );
 }

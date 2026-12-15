@@ -33,6 +33,7 @@ import {
 import { collection, query, where, onSnapshot } from 'firebase/firestore';
 import { auth, db } from '@/lib/firebase';
 import { isSuperAdminEmail, isAdminEmail, getTimeGreeting } from '@/lib/adminAuth';
+import { adminGetCollection } from '@/lib/adminFirestore';
 import { useAuth } from '@/context/AuthContext';
 import { useRouter } from 'next/navigation';
 
@@ -76,7 +77,7 @@ export default function SuperAdminLayout({ children, activeTab = 'overview' }: S
         setCachedSuperAdmin(true);
         try {
           sessionStorage.setItem('domeal_superadmin_session', directEmail);
-        } catch {}
+        } catch { }
       } else {
         const cached = sessionStorage.getItem('domeal_superadmin_session');
         if (cached && isSuperAdminEmail(cached)) {
@@ -92,7 +93,7 @@ export default function SuperAdminLayout({ children, activeTab = 'overview' }: S
       setCachedSuperAdmin(true);
       try {
         sessionStorage.setItem('domeal_superadmin_session', activeEmail);
-      } catch {}
+      } catch { }
     }
   }, [user]);
 
@@ -120,7 +121,7 @@ export default function SuperAdminLayout({ children, activeTab = 'overview' }: S
     } else if (!isSuperAdminEmail(activeUser.email)) {
       try {
         sessionStorage.removeItem('domeal_superadmin_session');
-      } catch {}
+      } catch { }
       if (isAdminEmail(activeUser.email)) {
         router.push('/admin-dashboard');
       } else {
@@ -133,53 +134,98 @@ export default function SuperAdminLayout({ children, activeTab = 'overview' }: S
   useEffect(() => {
     if (!user || !isSuperAdminEmail(user.email)) return;
 
-    // 1. Pending Orders
-    const qOrders = query(collection(db, 'orders'));
-    const unsubOrders = onSnapshot(
-      qOrders,
-      (snap) => {
-        let count = 0;
-        snap.docs.forEach((doc) => {
-          const data = doc.data();
-          if (data.status !== 'Delivered' && data.status !== 'Cancelled') {
-            count++;
-          }
-        });
-        setPendingOrders(count);
-      },
-      (err) => {
-        console.warn('SuperAdminLayout orders snapshot handled:', err.message);
-      }
-    );
+    let cancelled = false;
+    let unsubOrders = () => { };
+    let unsubStudents = () => { };
+    let unsubCorp = () => { };
 
-    // 2. Pending Student Approvals
-    const qStudents = query(collection(db, 'users'), where('studentStatus', '==', 'Pending'));
-    const unsubStudents = onSnapshot(
-      qStudents,
-      (snap) => {
-        setPendingStudents(snap.size);
-      },
-      (err) => {
-        console.warn('SuperAdminLayout students snapshot handled:', err.message);
-      }
-    );
-
-    // 3. Corporate Inquiries
-    let unsubCorp = () => {};
-    try {
-      const qCorp = query(collection(db, 'corporateInquiries'), where('status', '==', 'New'));
-      unsubCorp = onSnapshot(
-        qCorp,
-        (snap) => {
-          setPendingCorporate(snap.size);
-        },
-        (err) => {
-          console.warn('SuperAdminLayout corporate snapshot handled:', err.message);
+    const loadBadges = async () => {
+      // 1. Pending Orders
+      try {
+        const docs = await adminGetCollection<any>('orders');
+        if (!cancelled && Array.isArray(docs)) {
+          setPendingOrders(
+            docs.filter((d) => d.status !== 'Delivered' && d.status !== 'Cancelled').length
+          );
+        } else {
+          throw new Error('Admin SDK unavailable');
         }
-      );
-    } catch (_err) {}
+      } catch {
+        if (!cancelled) {
+          const qOrders = query(collection(db, 'orders'));
+          unsubOrders = onSnapshot(
+            qOrders,
+            (snap) => {
+              if (cancelled) return;
+              let count = 0;
+              snap.docs.forEach((doc) => {
+                const data = doc.data();
+                if (data.status !== 'Delivered' && data.status !== 'Cancelled') {
+                  count++;
+                }
+              });
+              setPendingOrders(count);
+            },
+            (err) => {
+              console.warn('SuperAdminLayout orders snapshot handled:', err.message);
+            }
+          );
+        }
+      }
+
+      // 2. Pending Student Approvals
+      try {
+        const docs = await adminGetCollection<any>('users');
+        if (!cancelled && Array.isArray(docs)) {
+          setPendingStudents(docs.filter((u) => u.studentStatus === 'Pending').length);
+        } else {
+          throw new Error('Admin SDK unavailable');
+        }
+      } catch {
+        if (!cancelled) {
+          const qStudents = query(collection(db, 'users'), where('studentStatus', '==', 'Pending'));
+          unsubStudents = onSnapshot(
+            qStudents,
+            (snap) => {
+              if (!cancelled) setPendingStudents(snap.size);
+            },
+            (err) => {
+              console.warn('SuperAdminLayout students snapshot handled:', err.message);
+            }
+          );
+        }
+      }
+
+      // 3. Corporate Inquiries
+      try {
+        const docs = await adminGetCollection<any>('corporateInquiries');
+        if (!cancelled && Array.isArray(docs)) {
+          setPendingCorporate(docs.filter((c) => c.status === 'New').length);
+        } else {
+          throw new Error('Admin SDK unavailable');
+        }
+      } catch {
+        if (!cancelled) {
+          try {
+            const qCorp = query(collection(db, 'corporateInquiries'), where('status', '==', 'New'));
+            unsubCorp = onSnapshot(
+              qCorp,
+              (snap) => {
+                if (!cancelled) setPendingCorporate(snap.size);
+              },
+              (err) => {
+                console.warn('SuperAdminLayout corporate snapshot handled:', err.message);
+              }
+            );
+          } catch (_err) { }
+        }
+      }
+    };
+
+    loadBadges();
 
     return () => {
+      cancelled = true;
       unsubOrders();
       unsubStudents();
       unsubCorp();
@@ -190,7 +236,7 @@ export default function SuperAdminLayout({ children, activeTab = 'overview' }: S
     try {
       try {
         sessionStorage.removeItem('domeal_superadmin_session');
-      } catch {}
+      } catch { }
       await logout();
       router.push('/super-admin-login');
     } catch (err) {
@@ -373,9 +419,8 @@ export default function SuperAdminLayout({ children, activeTab = 'overview' }: S
 
       {/* Super Admin Sidebar - Exact Admin Theme (#1E3B2B) */}
       <aside
-        className={`fixed lg:sticky lg:top-0 h-screen z-40 bg-[#1E3B2B] text-white flex flex-col shrink-0 transition-all duration-300 ${
-          collapsed ? 'w-20' : 'w-[268px]'
-        } ${mobileOpen ? 'translate-x-0' : '-translate-x-full lg:translate-x-0'}`}
+        className={`fixed lg:sticky lg:top-0 h-screen z-40 bg-[#1E3B2B] text-white flex flex-col shrink-0 transition-all duration-300 ${collapsed ? 'w-20' : 'w-[268px]'
+          } ${mobileOpen ? 'translate-x-0' : '-translate-x-full lg:translate-x-0'}`}
       >
         {/* Sidebar Header */}
         <div className={`relative h-16 flex items-center border-b border-white/10 shrink-0 ${collapsed ? 'justify-center px-2' : 'justify-between px-4'}`}>
@@ -417,9 +462,8 @@ export default function SuperAdminLayout({ children, activeTab = 'overview' }: S
 
           <button
             onClick={() => setCollapsed(!collapsed)}
-            className={`hidden lg:flex p-1 rounded-lg hover:bg-white/10 text-white/70 hover:text-white transition-colors cursor-pointer shrink-0 ${
-              collapsed ? 'absolute right-1 top-1/2 -translate-y-1/2' : 'p-1.5'
-            }`}
+            className={`hidden lg:flex p-1 rounded-lg hover:bg-white/10 text-white/70 hover:text-white transition-colors cursor-pointer shrink-0 ${collapsed ? 'absolute right-1 top-1/2 -translate-y-1/2' : 'p-1.5'
+              }`}
             title={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
           >
             <ChevronLeft
@@ -458,13 +502,12 @@ export default function SuperAdminLayout({ children, activeTab = 'overview' }: S
                       setMobileOpen(false);
                       try {
                         sessionStorage.removeItem('domeal_standard_admin_view');
-                      } catch {}
+                      } catch { }
                     }}
-                    className={`flex items-center gap-3 px-3 py-2.5 rounded-xl transition-all duration-150 ${
-                      isTabActive
-                        ? 'bg-[#C39B54] text-white font-600 shadow-md'
-                        : 'text-white/70 hover:bg-white/10 hover:text-white font-500'
-                    } ${collapsed ? 'justify-center' : ''}`}
+                    className={`flex items-center gap-3 px-3 py-2.5 rounded-xl transition-all duration-150 ${isTabActive
+                      ? 'bg-[#C39B54] text-white font-600 shadow-md'
+                      : 'text-white/70 hover:bg-white/10 hover:text-white font-500'
+                      } ${collapsed ? 'justify-center' : ''}`}
                     title={collapsed ? item.label : undefined}
                   >
                     <Icon size={18} className="shrink-0" />
@@ -479,9 +522,8 @@ export default function SuperAdminLayout({ children, activeTab = 'overview' }: S
                         )}
                         {item.badge && (
                           <span
-                            className={`text-xs px-2 py-0.5 rounded-full font-700 ${
-                              isTabActive ? 'bg-white text-[#1E3B2B]' : item.badgeColor || 'bg-[#C39B54] text-white'
-                            }`}
+                            className={`text-xs px-2 py-0.5 rounded-full font-700 ${isTabActive ? 'bg-white text-[#1E3B2B]' : item.badgeColor || 'bg-[#C39B54] text-white'
+                              }`}
                           >
                             {item.badge}
                           </span>
@@ -553,7 +595,7 @@ export default function SuperAdminLayout({ children, activeTab = 'overview' }: S
               onClick={() => {
                 try {
                   sessionStorage.setItem('domeal_standard_admin_view', '1');
-                } catch {}
+                } catch { }
               }}
               className="text-xs font-bold text-[#142A1E] bg-[#C39B54] hover:bg-[#8C6B28] hover:text-white px-3 py-1.5 rounded-lg transition-colors flex items-center gap-1.5 shadow-xs"
             >

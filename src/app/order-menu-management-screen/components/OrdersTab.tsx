@@ -1,6 +1,6 @@
 'use client';
 import React, { useState, useEffect } from 'react';
-import { Search, Filter, ChevronDown, Eye, X, Wallet, FileText, Download, RefreshCw, Sun, Zap, Bell } from 'lucide-react';
+import { Search, Filter, ChevronDown, Eye, X, Wallet, FileText, Download, RefreshCw, Sun, Zap, Bell, Trash2 } from 'lucide-react';
 import { toast } from 'sonner';
 import { getApiUrl } from '@/lib/api';
 import {
@@ -21,13 +21,16 @@ import {
 } from 'firebase/firestore';
 import { db } from '@/lib/firebase';
 import {
+  adminGetCollection,
   adminUpdateDoc,
+  adminDeleteDoc,
   adminAddDoc,
   adminIncrement,
   ADMIN_SERVER_TIMESTAMP,
 } from '@/lib/adminFirestore';
 import { useAuth } from '@/context/AuthContext';
-import { isAdminEmail } from '@/lib/adminAuth';
+import { isAdminEmail, isSuperAdminEmail } from '@/lib/adminAuth';
+import SuperAdminDeleteModal from '@/components/admin/SuperAdminDeleteModal';
 import {
   isOrderPaid,
   isOrderCountableInRevenue,
@@ -77,7 +80,10 @@ export default function OrdersTab() {
   const [page, setPage] = useState(1);
   const perPage = 8;
   const { user } = useAuth();
+  const isSuperAdmin = isSuperAdminEmail(user?.email);
   const [cancellingSubId, setCancellingSubId] = useState<string | null>(null);
+  const [deletingOrder, setDeletingOrder] = useState<any | null>(null);
+  const [isDeletingOrder, setIsDeletingOrder] = useState(false);
 
   const handleAdminCancelSubscription = async (order: any) => {
     if (!order) return;
@@ -135,21 +141,67 @@ export default function OrdersTab() {
     };
     fetchSlots();
 
+    let isMounted = true;
+    const toMillis = (val: any) => {
+      if (!val) return 0;
+      if (typeof val?.toMillis === 'function') return val.toMillis();
+      const parsed = Date.parse(val);
+      return Number.isNaN(parsed) ? 0 : parsed;
+    };
+
+    const loadOrdersFromServer = async () => {
+      try {
+        const serverOrders = await adminGetCollection('orders');
+        if (!isMounted || !serverOrders) return;
+        serverOrders.sort((a: any, b: any) => toMillis(b.createdAt) - toMillis(a.createdAt));
+        setOrders(serverOrders);
+      } catch (serverErr) {
+        console.warn('OrdersTab server fallback failed:', serverErr);
+      } finally {
+        if (isMounted) setLoading(false);
+      }
+    };
+
+    // Always fetch authoritative list from server API (bypasses client rules/cache)
+    loadOrdersFromServer();
+
     const q = query(collection(db, 'orders'), orderBy('createdAt', 'desc'));
     const unsub = onSnapshot(
       q,
       (snap) => {
+        if (!isMounted) return;
         const fetched = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
-        setOrders(fetched);
+        if (fetched.length > 0) {
+          setOrders((prev) => (fetched.length >= prev.length ? fetched : prev));
+        }
         setLoading(false);
       },
       (err) => {
         console.warn('OrdersTab orders snapshot handled:', err.message);
-        setLoading(false);
+        loadOrdersFromServer();
       }
     );
-    return () => unsub();
+    return () => {
+      isMounted = false;
+      unsub();
+    };
   }, [user]);
+
+  const handleConfirmDeleteOrder = async () => {
+    if (!deletingOrder) return;
+    setIsDeletingOrder(true);
+    try {
+      await adminDeleteDoc('orders', deletingOrder.id);
+      setOrders((prev) => prev.filter((o) => o.id !== deletingOrder.id));
+      if (selectedOrder?.id === deletingOrder.id) setSelectedOrder(null);
+      toast.success(`Order ${deletingOrder.id} deleted.`);
+      setDeletingOrder(null);
+    } catch (err: any) {
+      toast.error(`Failed to delete order: ${err?.message || 'Error'}`);
+    } finally {
+      setIsDeletingOrder(false);
+    }
+  };
 
   const updateStatus = async (orderId: string, newStatus: string) => {
     try {
@@ -263,10 +315,9 @@ export default function OrdersTab() {
   const paginated = filtered.slice((page - 1) * perPage, page * perPage);
 
   const formatDate = (ts: any) => {
-    if (!ts?.toDate) return 'N/A';
-    return ts
-      .toDate()
-      .toLocaleDateString('en-GB', { day: '2-digit', month: '2-digit', year: 'numeric' });
+    const date = ts?.toDate ? ts.toDate() : typeof ts === 'string' ? new Date(ts) : null;
+    if (!date || Number.isNaN(date.getTime())) return 'N/A';
+    return date.toLocaleDateString('en-GB', { day: '2-digit', month: '2-digit', year: 'numeric' });
   };
 
   const formatDeliveryDateTime = (order: any) => {
@@ -567,11 +618,10 @@ export default function OrdersTab() {
             setTypeFilter('all');
             setPage(1);
           }}
-          className={`px-3.5 py-1.5 rounded-xl transition-all cursor-pointer whitespace-nowrap ${
-            typeFilter === 'all'
+          className={`px-3.5 py-1.5 rounded-xl transition-all cursor-pointer whitespace-nowrap ${typeFilter === 'all'
               ? 'bg-[#1E3B2B] text-white shadow-xs'
               : 'bg-white text-muted-foreground border border-border hover:text-foreground'
-          }`}
+            }`}
         >
           All Orders ({orders.length})
         </button>
@@ -580,11 +630,10 @@ export default function OrdersTab() {
             setTypeFilter('subscription');
             setPage(1);
           }}
-          className={`px-3.5 py-1.5 rounded-xl transition-all cursor-pointer whitespace-nowrap ${
-            typeFilter === 'subscription'
+          className={`px-3.5 py-1.5 rounded-xl transition-all cursor-pointer whitespace-nowrap ${typeFilter === 'subscription'
               ? 'bg-emerald-700 text-white shadow-xs'
               : 'bg-white text-emerald-800 border border-emerald-200 hover:bg-emerald-50'
-          }`}
+            }`}
         >
           <span>🔁 Subscriptions ({orders.filter((o) => isSubscriptionOrder(o)).length})</span>
         </button>
@@ -593,11 +642,10 @@ export default function OrdersTab() {
             setTypeFilter('renewal');
             setPage(1);
           }}
-          className={`px-3.5 py-1.5 rounded-xl transition-all cursor-pointer whitespace-nowrap ${
-            typeFilter === 'renewal'
+          className={`px-3.5 py-1.5 rounded-xl transition-all cursor-pointer whitespace-nowrap ${typeFilter === 'renewal'
               ? 'bg-purple-700 text-white shadow-xs'
               : 'bg-white text-purple-800 border border-purple-200 hover:bg-purple-50'
-          }`}
+            }`}
         >
           <span>🔁 Auto-Renewals ({orders.filter((o) => isRenewalOrder(o)).length})</span>
         </button>
@@ -606,11 +654,10 @@ export default function OrdersTab() {
             setTypeFilter('cancelled');
             setPage(1);
           }}
-          className={`px-3.5 py-1.5 rounded-xl transition-all cursor-pointer whitespace-nowrap ${
-            typeFilter === 'cancelled'
+          className={`px-3.5 py-1.5 rounded-xl transition-all cursor-pointer whitespace-nowrap ${typeFilter === 'cancelled'
               ? 'bg-rose-700 text-white shadow-xs'
               : 'bg-white text-rose-800 border border-rose-200 hover:bg-rose-50'
-          }`}
+            }`}
         >
           Cancelled Plans ({orders.filter((o) => o.subscriptionStatus === 'cancelled').length})
         </button>
@@ -619,11 +666,10 @@ export default function OrdersTab() {
             setTypeFilter('onetime');
             setPage(1);
           }}
-          className={`px-3.5 py-1.5 rounded-xl transition-all cursor-pointer whitespace-nowrap ${
-            typeFilter === 'onetime'
+          className={`px-3.5 py-1.5 rounded-xl transition-all cursor-pointer whitespace-nowrap ${typeFilter === 'onetime'
               ? 'bg-amber-700 text-white shadow-xs'
               : 'bg-white text-amber-800 border border-amber-200 hover:bg-amber-50'
-          }`}
+            }`}
         >
           <span>📦 One-Time ({orders.filter((o) => !isSubscriptionOrder(o)).length})</span>
         </button>
@@ -640,16 +686,15 @@ export default function OrdersTab() {
                   'Customer',
                   'Subscription & Package',
                   'Slot',
-                  'Date',
+                  'Delivery Date',
                   'Total',
                   'Status',
                   'Actions',
                 ].map((h) => (
                   <th
                     key={`orders-th-${h}`}
-                    className={`text-left px-3 py-3 text-[11px] font-bold text-gray-500 uppercase tracking-wider whitespace-nowrap ${
-                      h === 'Actions' ? 'text-right' : ''
-                    }`}
+                    className={`text-left px-3 py-3 text-[11px] font-bold text-gray-500 uppercase tracking-wider whitespace-nowrap ${h === 'Actions' ? 'text-right' : ''
+                      }`}
                   >
                     {h}
                   </th>
@@ -679,68 +724,68 @@ export default function OrdersTab() {
                   const slotTime = slotMatch ? slotMatch[2].trim() : '';
 
                   return (
-                  <tr key={order.id} className="hover:bg-gray-50/80 transition-colors">
-                    <td className="px-3 py-3 font-mono font-bold text-primary text-xs whitespace-nowrap">
-                      {order.id}
-                    </td>
-                    <td className="px-3 py-3 whitespace-nowrap">
-                      <p className="font-semibold text-foreground text-xs sm:text-sm leading-tight">
-                        {order.address?.fullName || 'Unknown'}
-                      </p>
-                      <p className="text-[11px] text-muted-foreground mt-0.5">{order.address?.phone || ''}</p>
-                    </td>
-                    <td className="px-3 py-3 min-w-[190px] max-w-[260px]">
-                      <div className="flex flex-col gap-1.5">
-                        <div className="text-xs font-semibold text-foreground space-y-0.5">
-                          {order.items && order.items.length > 0 ? (
-                            order.items.map((i: any, idx: number) => (
-                              <div key={idx} className="block">
-                                <div className="truncate" title={i.name}>
-                                  <strong className="text-primary font-bold">{i.qty || 1}x</strong> {i.name}
-                                </div>
-                                {i.subItems && i.subItems.length > 0 && (
-                                  <div
-                                    className="text-[11px] text-muted-foreground font-normal pl-2 truncate"
-                                    title={i.subItems.map((s: any) => s.name).join(', ')}
-                                  >
-                                    ↳ {i.subItems.map((s: any) => s.name).join(', ')}
+                    <tr key={order.id} className="hover:bg-gray-50/80 transition-colors">
+                      <td className="px-3 py-3 font-mono font-bold text-primary text-xs whitespace-nowrap">
+                        {order.id}
+                      </td>
+                      <td className="px-3 py-3 whitespace-nowrap">
+                        <p className="font-semibold text-foreground text-xs sm:text-sm leading-tight">
+                          {order.address?.fullName || 'Unknown'}
+                        </p>
+                        <p className="text-[11px] text-muted-foreground mt-0.5">{order.address?.phone || ''}</p>
+                      </td>
+                      <td className="px-3 py-3 min-w-[190px] max-w-[260px]">
+                        <div className="flex flex-col gap-1.5">
+                          <div className="text-xs font-semibold text-foreground space-y-0.5">
+                            {order.items && order.items.length > 0 ? (
+                              order.items.map((i: any, idx: number) => (
+                                <div key={idx} className="block">
+                                  <div className="truncate" title={i.name}>
+                                    <strong className="text-primary font-bold">{i.qty || 1}x</strong> {i.name}
                                   </div>
-                                )}
-                              </div>
-                            ))
-                          ) : (
-                            <span className="text-muted-foreground">N/A</span>
-                          )}
+                                  {i.subItems && i.subItems.length > 0 && (
+                                    <div
+                                      className="text-[11px] text-muted-foreground font-normal pl-2 truncate"
+                                      title={i.subItems.map((s: any) => s.name).join(', ')}
+                                    >
+                                      ↳ {i.subItems.map((s: any) => s.name).join(', ')}
+                                    </div>
+                                  )}
+                                </div>
+                              ))
+                            ) : (
+                              <span className="text-muted-foreground">N/A</span>
+                            )}
+                          </div>
+                          <div className="flex flex-wrap items-center gap-1">
+                            {order.stripeInvoiceId ? (
+                              <span className="inline-flex items-center text-[10px] font-bold bg-purple-50 text-purple-800 border border-purple-200 px-2 py-0.5 rounded-full">
+                                Auto-Renewal
+                              </span>
+                            ) : order.subscriptionFrequency ? (
+                              <span className="inline-flex items-center text-[10px] font-bold bg-emerald-50 text-emerald-800 border border-emerald-200 px-2 py-0.5 rounded-full">
+                                {order.subscriptionFrequency}
+                              </span>
+                            ) : (
+                              <span className="inline-flex items-center text-[10px] font-medium bg-gray-50 text-gray-600 border border-gray-200 px-2 py-0.5 rounded-full">
+                                One-Time
+                              </span>
+                            )}
+                            {order.subscriptionStatus === 'cancelled' && (
+                              <span className="inline-flex items-center text-[10px] font-bold bg-rose-50 text-rose-700 border border-rose-200 px-2 py-0.5 rounded-full">
+                                Cancelled
+                              </span>
+                            )}
+                          </div>
                         </div>
-                        <div className="flex flex-wrap items-center gap-1">
-                          {order.stripeInvoiceId ? (
-                            <span className="inline-flex items-center text-[10px] font-bold bg-purple-50 text-purple-800 border border-purple-200 px-2 py-0.5 rounded-full">
-                              Auto-Renewal
-                            </span>
-                          ) : order.subscriptionFrequency ? (
-                            <span className="inline-flex items-center text-[10px] font-bold bg-emerald-50 text-emerald-800 border border-emerald-200 px-2 py-0.5 rounded-full">
-                              {order.subscriptionFrequency}
-                            </span>
-                          ) : (
-                            <span className="inline-flex items-center text-[10px] font-medium bg-gray-50 text-gray-600 border border-gray-200 px-2 py-0.5 rounded-full">
-                              One-Time
-                            </span>
-                          )}
-                          {order.subscriptionStatus === 'cancelled' && (
-                            <span className="inline-flex items-center text-[10px] font-bold bg-rose-50 text-rose-700 border border-rose-200 px-2 py-0.5 rounded-full">
-                              Cancelled
-                            </span>
-                          )}
-                        </div>
-                      </div>
-                    </td>
-                    <td className="px-3 py-3 whitespace-nowrap">
-                      <div className="text-xs font-semibold text-foreground">{slotTitle}</div>
-                      {slotTime && <div className="text-[11px] text-muted-foreground">{slotTime}</div>}
-                    </td>
-                    <td className="px-3 py-3 text-xs text-muted-foreground whitespace-nowrap">
-                      {order.deliveryDates
-                        ? order.deliveryDates
+                      </td>
+                      <td className="px-3 py-3 whitespace-nowrap">
+                        <div className="text-xs font-semibold text-foreground">{slotTitle}</div>
+                        {slotTime && <div className="text-[11px] text-muted-foreground">{slotTime}</div>}
+                      </td>
+                      <td className="px-3 py-3 text-xs text-muted-foreground whitespace-nowrap">
+                        {order.deliveryDates
+                          ? order.deliveryDates
                             .map((d: string) =>
                               new Date(d).toLocaleDateString('en-GB', {
                                 day: 'numeric',
@@ -748,53 +793,63 @@ export default function OrdersTab() {
                               })
                             )
                             .join(', ')
-                        : order.deliveryDate || formatDate(order.createdAt)}
-                    </td>
-                    <td className="px-3 py-3 font-bold text-xs sm:text-sm tabular-nums whitespace-nowrap">
-                      <div>£{(order.total || 0).toFixed(2)}</div>
-                      {!isOrderPaid(order) && order.paymentMethod !== 'pay-cod' && (
-                        <span className="inline-block text-[10px] font-bold text-amber-700 bg-amber-50 border border-amber-200 px-1.5 py-0.2 rounded mt-0.5">
-                          Unpaid
-                        </span>
-                      )}
-                    </td>
-                    <td className="px-3 py-3 whitespace-nowrap">
-                      <div className="relative inline-flex items-center">
-                        <select
-                          value={order.status || 'Order Received'}
-                          onChange={(e) => updateStatus(order.id, e.target.value)}
-                          className={`appearance-none text-[11px] font-bold pl-2.5 pr-6 py-1.5 rounded-full cursor-pointer focus:outline-none focus:ring-2 focus:ring-primary/20 transition-all border shadow-2xs ${
-                            statusColors[order.status] || 'bg-gray-100 text-gray-700 border-gray-200'
-                          }`}
-                        >
-                          {statusOptions
-                            .filter((s) => s !== 'All')
-                            .map((s) => (
-                              <option
-                                key={`status-opt-${order.id}-${s}`}
-                                value={s}
-                                className="bg-white text-slate-800 font-600 py-1"
-                              >
-                                {s}
-                              </option>
-                            ))}
-                        </select>
-                        <ChevronDown
-                          size={12}
-                          className="absolute right-2 top-1/2 -translate-y-1/2 pointer-events-none opacity-60"
-                        />
-                      </div>
-                    </td>
-                    <td className="px-3 py-3 text-right">
-                      <button
-                        onClick={() => setSelectedOrder(order)}
-                        className="p-1.5 text-primary bg-gray-50 hover:bg-[#1E3B2B] hover:text-white rounded-lg transition-colors border border-border cursor-pointer"
-                        title="View Order Details"
-                      >
-                        <Eye size={15} />
-                      </button>
-                    </td>
-                  </tr>
+                          : order.deliveryDate || formatDate(order.createdAt)}
+                      </td>
+                      <td className="px-3 py-3 font-bold text-xs sm:text-sm tabular-nums whitespace-nowrap">
+                        <div>£{(order.total || 0).toFixed(2)}</div>
+                        {!isOrderPaid(order) && order.paymentMethod !== 'pay-cod' && (
+                          <span className="inline-block text-[10px] font-bold text-amber-700 bg-amber-50 border border-amber-200 px-1.5 py-0.2 rounded mt-0.5">
+                            Unpaid
+                          </span>
+                        )}
+                      </td>
+                      <td className="px-3 py-3 whitespace-nowrap">
+                        <div className="relative inline-flex items-center">
+                          <select
+                            value={order.status || 'Order Received'}
+                            onChange={(e) => updateStatus(order.id, e.target.value)}
+                            className={`appearance-none text-[11px] font-bold pl-2.5 pr-6 py-1.5 rounded-full cursor-pointer focus:outline-none focus:ring-2 focus:ring-primary/20 transition-all border shadow-2xs ${statusColors[order.status] || 'bg-gray-100 text-gray-700 border-gray-200'
+                              }`}
+                          >
+                            {statusOptions
+                              .filter((s) => s !== 'All')
+                              .map((s) => (
+                                <option
+                                  key={`status-opt-${order.id}-${s}`}
+                                  value={s}
+                                  className="bg-white text-slate-800 font-600 py-1"
+                                >
+                                  {s}
+                                </option>
+                              ))}
+                          </select>
+                          <ChevronDown
+                            size={12}
+                            className="absolute right-2 top-1/2 -translate-y-1/2 pointer-events-none opacity-60"
+                          />
+                        </div>
+                      </td>
+                      <td className="px-3 py-3 text-right">
+                        <div className="inline-flex items-center justify-end gap-1.5">
+                          <button
+                            onClick={() => setSelectedOrder(order)}
+                            className="p-1.5 text-primary bg-gray-50 hover:bg-[#1E3B2B] hover:text-white rounded-lg transition-colors border border-border cursor-pointer"
+                            title="View Order Details"
+                          >
+                            <Eye size={15} />
+                          </button>
+                          {isSuperAdmin && (
+                            <button
+                              onClick={() => setDeletingOrder(order)}
+                              className="p-1.5 text-red-600 bg-red-50 hover:bg-red-600 hover:text-white rounded-lg transition-colors border border-red-200 cursor-pointer"
+                              title="Delete Order"
+                            >
+                              <Trash2 size={15} />
+                            </button>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
                   );
                 })
               )}
@@ -854,9 +909,14 @@ export default function OrdersTab() {
                   Placed on{' '}
                   {selectedOrder.createdAt?.toDate
                     ? selectedOrder.createdAt
-                        .toDate()
-                        .toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'short' })
-                    : 'N/A'}
+                      .toDate()
+                      .toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'short' })
+                    : typeof selectedOrder.createdAt === 'string'
+                      ? new Date(selectedOrder.createdAt).toLocaleString('en-GB', {
+                        dateStyle: 'medium',
+                        timeStyle: 'short',
+                      })
+                      : 'N/A'}
                 </p>
               </div>
               <button
@@ -892,30 +952,29 @@ export default function OrdersTab() {
                   </div>
                   <div>
                     <span className="text-muted-foreground font-semibold">Subscription Status:</span>{' '}
-                    <span className={`font-bold px-2 py-0.5 rounded text-[11px] ${
-                      selectedOrder.subscriptionStatus === 'active'
+                    <span className={`font-bold px-2 py-0.5 rounded text-[11px] ${selectedOrder.subscriptionStatus === 'active'
                         ? 'bg-green-100 text-green-800'
                         : selectedOrder.subscriptionStatus === 'cancelled'
-                        ? 'bg-rose-100 text-rose-800'
-                        : selectedOrder.subscriptionStatus === 'payment_failed' || selectedOrder.status === 'Payment Failed'
-                        ? 'bg-red-100 text-red-800'
-                        : selectedOrder.subscriptionStatus === 'pending_payment'
-                        ? 'bg-amber-100 text-amber-800'
-                        : 'bg-gray-100 text-gray-700'
-                    }`}>
+                          ? 'bg-rose-100 text-rose-800'
+                          : selectedOrder.subscriptionStatus === 'payment_failed' || selectedOrder.status === 'Payment Failed'
+                            ? 'bg-red-100 text-red-800'
+                            : selectedOrder.subscriptionStatus === 'pending_payment'
+                              ? 'bg-amber-100 text-amber-800'
+                              : 'bg-gray-100 text-gray-700'
+                      }`}>
                       {selectedOrder.subscriptionStatus
                         ? selectedOrder.subscriptionStatus === 'active'
                           ? 'Active'
                           : selectedOrder.subscriptionStatus === 'cancelled'
-                          ? 'Cancelled'
-                          : selectedOrder.subscriptionStatus === 'payment_failed'
-                          ? 'Payment Failed'
-                          : selectedOrder.subscriptionStatus === 'pending_payment'
-                          ? 'Pending Payment'
-                          : selectedOrder.subscriptionStatus
+                            ? 'Cancelled'
+                            : selectedOrder.subscriptionStatus === 'payment_failed'
+                              ? 'Payment Failed'
+                              : selectedOrder.subscriptionStatus === 'pending_payment'
+                                ? 'Pending Payment'
+                                : selectedOrder.subscriptionStatus
                         : selectedOrder.subscriptionFrequency
-                        ? 'Active'
-                        : 'One-time Order'}
+                          ? 'Active'
+                          : 'One-time Order'}
                     </span>
                   </div>
                 </div>
@@ -1155,10 +1214,10 @@ export default function OrdersTab() {
                     {(
                       selectedOrder.subtotal ||
                       selectedOrder.total +
-                        (selectedOrder.discountApplied || 0) +
-                        (selectedOrder.studentDiscountApplied || 0) +
-                        (selectedOrder.walletApplied || 0) -
-                        (selectedOrder.dabbaFeeApplied ? selectedOrder.dabbaFee || 12.0 : 0)
+                      (selectedOrder.discountApplied || 0) +
+                      (selectedOrder.studentDiscountApplied || 0) +
+                      (selectedOrder.walletApplied || 0) -
+                      (selectedOrder.dabbaFeeApplied ? selectedOrder.dabbaFee || 12.0 : 0)
                     ).toFixed(2)}
                   </span>
                 </div>
@@ -1225,22 +1284,22 @@ export default function OrdersTab() {
 
             <div className="p-5 border-t border-border bg-gray-50 flex flex-col sm:flex-row gap-3 shrink-0">
               {isActiveSubscriptionPlan(selectedOrder) && (
-                  <button
-                    type="button"
-                    disabled={cancellingSubId === selectedOrder.id}
-                    onClick={() => handleAdminCancelSubscription(selectedOrder)}
-                    className="flex-1 bg-red-600 hover:bg-red-700 text-white font-700 py-3 rounded-xl transition-all active:scale-95 shadow-sm disabled:opacity-50 flex items-center justify-center gap-2 text-sm"
-                  >
-                    {cancellingSubId === selectedOrder.id ? (
-                      <>
-                        <span className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" />
-                        Cancelling Subscription...
-                      </>
-                    ) : (
-                      'Admin: Cancel Customer Subscription'
-                    )}
-                  </button>
-                )}
+                <button
+                  type="button"
+                  disabled={cancellingSubId === selectedOrder.id}
+                  onClick={() => handleAdminCancelSubscription(selectedOrder)}
+                  className="flex-1 bg-red-600 hover:bg-red-700 text-white font-700 py-3 rounded-xl transition-all active:scale-95 shadow-sm disabled:opacity-50 flex items-center justify-center gap-2 text-sm"
+                >
+                  {cancellingSubId === selectedOrder.id ? (
+                    <>
+                      <span className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" />
+                      Cancelling Subscription...
+                    </>
+                  ) : (
+                    'Admin: Cancel Customer Subscription'
+                  )}
+                </button>
+              )}
               <button
                 onClick={() => setSelectedOrder(null)}
                 className="flex-1 bg-white border border-border text-foreground font-700 py-3 rounded-xl hover:bg-muted transition-colors active:scale-95 shadow-sm"
@@ -1251,6 +1310,13 @@ export default function OrdersTab() {
           </div>
         </div>
       )}
+      <SuperAdminDeleteModal
+        isOpen={Boolean(deletingOrder)}
+        itemLabel={deletingOrder ? `Order ${deletingOrder.id}` : undefined}
+        isDeleting={isDeletingOrder}
+        onCancel={() => setDeletingOrder(null)}
+        onConfirm={handleConfirmDeleteOrder}
+      />
     </div>
   );
 }

@@ -42,6 +42,7 @@ import {
 import { doc, getDoc } from 'firebase/firestore';
 import { db } from '@/lib/firebase';
 import { adminSetDoc } from '@/lib/adminFirestore';
+import SuperAdminDeleteModal from '@/components/admin/SuperAdminDeleteModal';
 import { useAuth } from '@/context/AuthContext';
 import { toast } from 'sonner';
 import {
@@ -564,6 +565,40 @@ export default function AdminLocationsClient() {
     },
   };
 
+  const [pendingLocationDelete, setPendingLocationDelete] = useState<{
+    label: string;
+    apply: (loc: LocationData) => LocationData;
+  } | null>(null);
+  const [isDeletingItem, setIsDeletingItem] = useState(false);
+
+  const handleConfirmLocationDelete = async () => {
+    if (!pendingLocationDelete) return;
+    setIsDeletingItem(true);
+    try {
+      const nextLocations = locations.map((loc) =>
+        loc.slug === selectedSlug ? pendingLocationDelete.apply(loc) : loc
+      );
+      await adminSetDoc(
+        'settings',
+        'locations_cms',
+        {
+          locations: nextLocations,
+          hubConfig,
+          updatedAt: new Date().toISOString(),
+          updatedBy: user?.email || 'Super Admin',
+        },
+        { merge: true }
+      );
+      setLocations(nextLocations);
+      toast.success(`Deleted "${pendingLocationDelete.label}" permanently.`);
+      setPendingLocationDelete(null);
+    } catch (err: any) {
+      toast.error(err?.message || 'Failed to delete item.');
+    } finally {
+      setIsDeletingItem(false);
+    }
+  };
+
   // Update current location field
   const updateCurrentLocation = (field: keyof LocationData, value: any) => {
     setLocations((prev) =>
@@ -601,8 +636,17 @@ export default function AdminLocationsClient() {
   };
 
   const handleRemoveQuickLink = (idx: number) => {
-    const list = (currentLocation.footer?.quickLinks || []).filter((_, i) => i !== idx);
-    updateFooterField('quickLinks', list);
+    const item = (currentLocation.footer?.quickLinks || [])[idx];
+    setPendingLocationDelete({
+      label: item?.label || `Quick Link #${idx + 1}`,
+      apply: (loc) => ({
+        ...loc,
+        footer: {
+          ...(loc.footer || {}),
+          quickLinks: (loc.footer?.quickLinks || []).filter((_, i) => i !== idx),
+        },
+      }),
+    });
   };
 
   const handleLoadAllDefaultRoutes = () => {
@@ -624,8 +668,17 @@ export default function AdminLocationsClient() {
   };
 
   const handleRemoveDeliveryAreaLink = (idx: number) => {
-    const list = (currentLocation.footer?.deliveryAreas || []).filter((_, i) => i !== idx);
-    updateFooterField('deliveryAreas', list);
+    const item = (currentLocation.footer?.deliveryAreas || [])[idx];
+    setPendingLocationDelete({
+      label: item?.label || `Delivery Area #${idx + 1}`,
+      apply: (loc) => ({
+        ...loc,
+        footer: {
+          ...(loc.footer || {}),
+          deliveryAreas: (loc.footer?.deliveryAreas || []).filter((_, i) => i !== idx),
+        },
+      }),
+    });
   };
 
   // Update nested storyConfig field
@@ -675,8 +728,14 @@ export default function AdminLocationsClient() {
 
   const handleRemovePromoItem = (idx: number) => {
     if (!currentLocation) return;
-    const items = (currentLocation.promoBarItems || []).filter((_, i) => i !== idx);
-    updateCurrentLocation('promoBarItems', items);
+    const item = (currentLocation.promoBarItems || [])[idx];
+    setPendingLocationDelete({
+      label: item || `Announcement #${idx + 1}`,
+      apply: (loc) => ({
+        ...loc,
+        promoBarItems: (loc.promoBarItems || []).filter((_, i) => i !== idx),
+      }),
+    });
   };
 
   // How It Works Steps Handlers
@@ -709,8 +768,14 @@ export default function AdminLocationsClient() {
 
   const handleRemoveHowItWorksStep = (idx: number) => {
     if (!currentLocation) return;
-    const steps = (currentLocation.howItWorksSteps || []).filter((_, i) => i !== idx);
-    updateCurrentLocation('howItWorksSteps', steps);
+    const item = (currentLocation.howItWorksSteps || [])[idx];
+    setPendingLocationDelete({
+      label: item?.title || `Step #${idx + 1}`,
+      apply: (loc) => ({
+        ...loc,
+        howItWorksSteps: (loc.howItWorksSteps || []).filter((_, i) => i !== idx),
+      }),
+    });
   };
 
   // Dabba Tiers Handlers
@@ -739,8 +804,14 @@ export default function AdminLocationsClient() {
 
   const handleRemoveDabbaTier = (idx: number) => {
     if (!currentLocation) return;
-    const tiers = (currentLocation.dabbaTiers || []).filter((_, i) => i !== idx);
-    updateCurrentLocation('dabbaTiers', tiers);
+    const item = (currentLocation.dabbaTiers || [])[idx];
+    setPendingLocationDelete({
+      label: item?.title || `Dabba Tier #${idx + 1}`,
+      apply: (loc) => ({
+        ...loc,
+        dabbaTiers: (loc.dabbaTiers || []).filter((_, i) => i !== idx),
+      }),
+    });
   };
 
   // Reviews Handlers
@@ -768,8 +839,14 @@ export default function AdminLocationsClient() {
 
   const handleRemoveReview = (idx: number) => {
     if (!currentLocation) return;
-    const reviews = (currentLocation.reviews || []).filter((_, i) => i !== idx);
-    updateCurrentLocation('reviews', reviews);
+    const item = (currentLocation.reviews || [])[idx];
+    setPendingLocationDelete({
+      label: (item as any)?.author || (item as any)?.reviewer || `Review #${idx + 1}`,
+      apply: (loc) => ({
+        ...loc,
+        reviews: (loc.reviews || []).filter((_, i) => i !== idx),
+      }),
+    });
   };
 
   // Eco Comparison Bullet Points Handlers
@@ -788,8 +865,17 @@ export default function AdminLocationsClient() {
 
   const handleRemoveTakeawayPoint = (idx: number) => {
     if (!currentLocation) return;
-    const current = (currentLocation.ecoComparison?.takeawayPoints || []).filter((_, i) => i !== idx);
-    updateEcoComparison('takeawayPoints', current);
+    const item = (currentLocation.ecoComparison?.takeawayPoints || [])[idx];
+    setPendingLocationDelete({
+      label: item || `Takeaway Point #${idx + 1}`,
+      apply: (loc) => ({
+        ...loc,
+        ecoComparison: {
+          ...(loc.ecoComparison || {}),
+          takeawayPoints: (loc.ecoComparison?.takeawayPoints || []).filter((_, i) => i !== idx),
+        },
+      }),
+    });
   };
 
   const handleAddDomealPoint = () => {
@@ -810,8 +896,17 @@ export default function AdminLocationsClient() {
 
   const handleRemoveDomealPoint = (idx: number) => {
     if (!currentLocation) return;
-    const current = (currentLocation.ecoComparison?.domealPoints || []).filter((_, i) => i !== idx);
-    updateEcoComparison('domealPoints', current);
+    const item = (currentLocation.ecoComparison?.domealPoints || [])[idx];
+    setPendingLocationDelete({
+      label: item || `DoMeal Point #${idx + 1}`,
+      apply: (loc) => ({
+        ...loc,
+        ecoComparison: {
+          ...(loc.ecoComparison || {}),
+          domealPoints: (loc.ecoComparison?.domealPoints || []).filter((_, i) => i !== idx),
+        },
+      }),
+    });
   };
 
   // Final CTA Guarantees Handlers
@@ -830,8 +925,17 @@ export default function AdminLocationsClient() {
 
   const handleRemoveCTAGuarantee = (idx: number) => {
     if (!currentLocation) return;
-    const current = (currentLocation.finalCTA?.guarantees || []).filter((_, i) => i !== idx);
-    updateFinalCTA('guarantees', current);
+    const item = (currentLocation.finalCTA?.guarantees || [])[idx];
+    setPendingLocationDelete({
+      label: item || `Guarantee #${idx + 1}`,
+      apply: (loc) => ({
+        ...loc,
+        finalCTA: {
+          ...(loc.finalCTA || {}),
+          guarantees: (loc.finalCTA?.guarantees || []).filter((_, i) => i !== idx),
+        },
+      }),
+    });
   };
 
   // Save all locations to Firestore
@@ -888,8 +992,13 @@ export default function AdminLocationsClient() {
   // Remove Supported Postcode
   const handleRemovePostcode = (code: string) => {
     if (!currentLocation) return;
-    const updated = currentLocation.supportedPostcodes.filter((c) => c !== code);
-    updateCurrentLocation('supportedPostcodes', updated);
+    setPendingLocationDelete({
+      label: `Postcode ${code}`,
+      apply: (loc) => ({
+        ...loc,
+        supportedPostcodes: loc.supportedPostcodes.filter((c) => c !== code),
+      }),
+    });
   };
 
   // Add Paragraph to Narrative
@@ -914,8 +1023,13 @@ export default function AdminLocationsClient() {
   // Remove Paragraph
   const handleRemoveParagraph = (idx: number) => {
     if (!currentLocation) return;
-    const updated = currentLocation.introParagraphs.filter((_, i) => i !== idx);
-    updateCurrentLocation('introParagraphs', updated);
+    setPendingLocationDelete({
+      label: `Paragraph #${idx + 1}`,
+      apply: (loc) => ({
+        ...loc,
+        introParagraphs: loc.introParagraphs.filter((_, i) => i !== idx),
+      }),
+    });
   };
 
   // Add Signature Dish
@@ -944,8 +1058,14 @@ export default function AdminLocationsClient() {
   // Remove Dish
   const handleRemoveDish = (idx: number) => {
     if (!currentLocation || !currentLocation.featuredDishes) return;
-    const updated = currentLocation.featuredDishes.filter((_, i) => i !== idx);
-    updateCurrentLocation('featuredDishes', updated);
+    const item = currentLocation.featuredDishes[idx];
+    setPendingLocationDelete({
+      label: (item as any)?.title || `Featured Dish #${idx + 1}`,
+      apply: (loc) => ({
+        ...loc,
+        featuredDishes: (loc.featuredDishes || []).filter((_, i) => i !== idx),
+      }),
+    });
   };
 
   // Add Neighbourhood
@@ -972,9 +1092,14 @@ export default function AdminLocationsClient() {
   // Remove Neighbourhood
   const handleRemoveNeighbourhood = (idx: number) => {
     if (!currentLocation) return;
-    const updated = currentLocation.neighbourhoods.filter((_, i) => i !== idx);
-    updateCurrentLocation('neighbourhoods', updated);
-    toast.success('Removed neighbourhood entry.');
+    const item = currentLocation.neighbourhoods[idx];
+    setPendingLocationDelete({
+      label: item?.name || `Neighbourhood #${idx + 1}`,
+      apply: (loc) => ({
+        ...loc,
+        neighbourhoods: loc.neighbourhoods.filter((_, i) => i !== idx),
+      }),
+    });
   };
 
   // Add Local Highlight
@@ -999,8 +1124,14 @@ export default function AdminLocationsClient() {
   // Remove Local Highlight
   const handleRemoveHighlight = (idx: number) => {
     if (!currentLocation) return;
-    const updated = currentLocation.localHighlights.filter((_, i) => i !== idx);
-    updateCurrentLocation('localHighlights', updated);
+    const item = currentLocation.localHighlights[idx];
+    setPendingLocationDelete({
+      label: item?.title || `Highlight #${idx + 1}`,
+      apply: (loc) => ({
+        ...loc,
+        localHighlights: loc.localHighlights.filter((_, i) => i !== idx),
+      }),
+    });
   };
 
   // Add FAQ
@@ -1025,8 +1156,14 @@ export default function AdminLocationsClient() {
   // Remove FAQ
   const handleRemoveFAQ = (idx: number) => {
     if (!currentLocation) return;
-    const updated = currentLocation.faqs.filter((_, i) => i !== idx);
-    updateCurrentLocation('faqs', updated);
+    const item = currentLocation.faqs[idx];
+    setPendingLocationDelete({
+      label: item?.question || `Location FAQ #${idx + 1}`,
+      apply: (loc) => ({
+        ...loc,
+        faqs: loc.faqs.filter((_, i) => i !== idx),
+      }),
+    });
   };
 
   // Create New Location Route
@@ -3797,6 +3934,13 @@ export default function AdminLocationsClient() {
           </div>
         </div>
       )}
+      <SuperAdminDeleteModal
+        isOpen={Boolean(pendingLocationDelete)}
+        itemLabel={pendingLocationDelete?.label}
+        isDeleting={isDeletingItem}
+        onCancel={() => setPendingLocationDelete(null)}
+        onConfirm={handleConfirmLocationDelete}
+      />
     </div>
   );
 }

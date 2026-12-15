@@ -14,7 +14,8 @@ import {
 } from 'lucide-react';
 import { useAuth } from '@/context/AuthContext';
 import { isAdminEmail } from '@/lib/adminAuth';
-import { isOrderCountableInRevenue } from '@/lib/orderHelpers';
+import { isOrderCountableInRevenue, parseFirestoreDate, getTimestampMillis } from '@/lib/orderHelpers';
+import { adminGetCollection } from '@/lib/adminFirestore';
 
 const RevenueChart = dynamic(() => import('@/app/admin-dashboard/components/RevenueChart'), {
   ssr: false,
@@ -32,19 +33,44 @@ export default function AdminAnalyticsClient() {
   useEffect(() => {
     if (!user || !isAdminEmail(user.email)) return;
 
-    const q = query(collection(db, 'orders'), orderBy('createdAt', 'desc'));
-    const unsub = onSnapshot(
-      q,
-      (snap) => {
-        setOrders(snap.docs.map((d) => ({ id: d.id, ...d.data() })));
-        setLoading(false);
-      },
-      (err) => {
-        console.warn('AdminAnalyticsClient snapshot handled:', err.message);
-        setLoading(false);
+    let cancelled = false;
+    let unsub: (() => void) | undefined;
+
+    const loadOrders = async () => {
+      try {
+        const adminOrders = await adminGetCollection<any>('orders');
+        if (!cancelled && Array.isArray(adminOrders)) {
+          adminOrders.sort((a, b) => getTimestampMillis(b.createdAt) - getTimestampMillis(a.createdAt));
+          setOrders(adminOrders);
+          setLoading(false);
+          return;
+        }
+      } catch (err) {
+        console.warn('AdminAnalyticsClient adminGetCollection fallback:', err);
       }
-    );
-    return () => unsub();
+
+      if (cancelled) return;
+      const q = query(collection(db, 'orders'), orderBy('createdAt', 'desc'));
+      unsub = onSnapshot(
+        q,
+        (snap) => {
+          if (!cancelled) {
+            setOrders(snap.docs.map((d) => ({ id: d.id, ...d.data() })));
+            setLoading(false);
+          }
+        },
+        (err) => {
+          console.warn('AdminAnalyticsClient snapshot handled:', err.message);
+          if (!cancelled) setLoading(false);
+        }
+      );
+    };
+
+    loadOrders();
+    return () => {
+      cancelled = true;
+      if (unsub) unsub();
+    };
   }, [user]);
 
   const validOrders = orders.filter((o) => isOrderCountableInRevenue(o));
@@ -76,8 +102,9 @@ export default function AdminAnalyticsClient() {
   const dayMap: Record<string, number> = { Mon: 0, Tue: 0, Wed: 0, Thu: 0, Fri: 0, Sat: 0, Sun: 0 };
   const dayNames = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
   validOrders.forEach((o) => {
-    if (o.createdAt?.toDate) {
-      const d = dayNames[o.createdAt.toDate().getDay()];
+    const parsed = parseFirestoreDate(o.createdAt);
+    if (parsed) {
+      const d = dayNames[parsed.getDay()];
       dayMap[d] = (dayMap[d] || 0) + 1;
     }
   });

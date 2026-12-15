@@ -44,7 +44,8 @@ import {
 } from 'lucide-react';
 import { collection, query, orderBy, limit, onSnapshot, getDoc, getDocs, doc } from 'firebase/firestore';
 import { auth, db } from '@/lib/firebase';
-import { adminUpdateDoc } from '@/lib/adminFirestore';
+import { adminGetCollection, adminUpdateDoc, adminDeleteDoc } from '@/lib/adminFirestore';
+import SuperAdminDeleteModal from '@/components/admin/SuperAdminDeleteModal';
 import { useAuth } from '@/context/AuthContext';
 import { isSuperAdminEmail } from '@/lib/adminAuth';
 import { isOrderCountableInRevenue } from '@/lib/orderHelpers';
@@ -113,6 +114,8 @@ export default function SuperAdminDashboardClient() {
     adminNotes: '',
   });
   const [savingOrder, setSavingOrder] = useState(false);
+  const [deletingOrder, setDeletingOrder] = useState<any | null>(null);
+  const [isDeletingOrder, setIsDeletingOrder] = useState(false);
   const [slotNames, setSlotNames] = useState<Record<string, string>>(defaultSlotNames);
   const { user, loading: authLoading } = useAuth();
 
@@ -141,6 +144,28 @@ export default function SuperAdminDashboardClient() {
     fetchSlots();
 
     let isMounted = true;
+    const toMillis = (val: any) => {
+      if (!val) return 0;
+      if (typeof val?.toMillis === 'function') return val.toMillis();
+      const parsed = Date.parse(val);
+      return Number.isNaN(parsed) ? 0 : parsed;
+    };
+
+    const loadOrdersFromServer = async () => {
+      try {
+        const serverOrders = await adminGetCollection('orders');
+        if (!isMounted || !serverOrders) return;
+        serverOrders.sort((a: any, b: any) => toMillis(b.createdAt) - toMillis(a.createdAt));
+        setLiveOrders(serverOrders.slice(0, 100));
+      } catch (serverErr) {
+        console.warn('SuperAdminDashboardClient server fallback failed:', serverErr);
+      } finally {
+        if (isMounted) setLoading(false);
+      }
+    };
+
+    loadOrdersFromServer();
+
     const q = query(collection(db, 'orders'), orderBy('createdAt', 'desc'), limit(100));
     const unsub = onSnapshot(
       q,
@@ -150,23 +175,14 @@ export default function SuperAdminDashboardClient() {
           id: d.id,
           ...d.data(),
         }));
-        setLiveOrders(fetched);
+        if (fetched.length > 0) {
+          setLiveOrders((prev) => (fetched.length >= prev.length ? fetched : prev));
+        }
         setLoading(false);
       },
       async (err) => {
         console.warn('SuperAdminDashboardClient orders snapshot handled:', err.message);
-        try {
-          const fallbackSnap = await getDocs(query(collection(db, 'orders'), limit(100)));
-          if (!isMounted) return;
-          const fetched = fallbackSnap.docs
-            .map((d) => ({ id: d.id, ...d.data() }))
-            .sort((a: any, b: any) => (b.createdAt?.toMillis?.() || 0) - (a.createdAt?.toMillis?.() || 0));
-          setLiveOrders(fetched);
-        } catch (fallbackErr) {
-          console.warn('Fallback orders fetch failed:', fallbackErr);
-        } finally {
-          if (isMounted) setLoading(false);
-        }
+        await loadOrdersFromServer();
       }
     );
 
@@ -285,14 +301,37 @@ export default function SuperAdminDashboardClient() {
     }
   };
 
+  const handleConfirmDeleteOrder = async () => {
+    if (!deletingOrder) return;
+    setIsDeletingOrder(true);
+    try {
+      await adminDeleteDoc('orders', deletingOrder.id);
+      setLiveOrders((prev) => prev.filter((o) => o.id !== deletingOrder.id));
+      if (selectedOrder?.id === deletingOrder.id) {
+        setSelectedOrder(null);
+      }
+      toast.success(`Order #${deletingOrder.id} deleted.`);
+      setDeletingOrder(null);
+    } catch (err: any) {
+      toast.error(`Failed to delete order: ${err.message || 'Error'}`);
+    } finally {
+      setIsDeletingOrder(false);
+    }
+  };
+
   const todayStart = new Date();
   todayStart.setHours(0, 0, 0, 0);
 
   const validLiveOrders = liveOrders.filter((o) => isOrderCountableInRevenue(o));
 
-  const ordersToday = validLiveOrders.filter(
-    (o) => o.createdAt && o.createdAt.toDate && o.createdAt.toDate() >= todayStart
-  );
+  const ordersToday = validLiveOrders.filter((o) => {
+    const d = o.createdAt?.toDate
+      ? o.createdAt.toDate()
+      : typeof o.createdAt === 'string'
+        ? new Date(o.createdAt)
+        : null;
+    return d && !Number.isNaN(d.getTime()) && d >= todayStart;
+  });
   const revenueToday = ordersToday.reduce((sum, o) => sum + (o.total || 0), 0);
   const pendingOrders = validLiveOrders.filter((o) =>
     ['Order Received', 'Preparing', 'Pending'].includes(o.status || 'Order Received')
@@ -440,11 +479,10 @@ export default function SuperAdminDashboardClient() {
       <div className="flex items-center gap-2 border-b border-border pb-3 overflow-x-auto">
         <Link
           href="/super-admin"
-          className={`px-4 py-2 rounded-xl text-xs font-semibold transition-all flex items-center gap-1.5 shrink-0 ${
-            currentTab === 'overview'
+          className={`px-4 py-2 rounded-xl text-xs font-semibold transition-all flex items-center gap-1.5 shrink-0 ${currentTab === 'overview'
               ? 'bg-[#1E3B2B] text-white shadow-sm'
               : 'bg-white text-gray-700 hover:bg-gray-100 border border-border'
-          }`}
+            }`}
         >
           <Crown size={13} className={currentTab === 'overview' ? 'text-[#C39B54]' : 'text-gray-400'} />
           <span>Executive Overview</span>
@@ -476,11 +514,10 @@ export default function SuperAdminDashboardClient() {
 
         <Link
           href="/super-admin?tab=staff"
-          className={`px-4 py-2 rounded-xl text-xs font-semibold transition-all flex items-center gap-1.5 shrink-0 ${
-            currentTab === 'staff'
+          className={`px-4 py-2 rounded-xl text-xs font-semibold transition-all flex items-center gap-1.5 shrink-0 ${currentTab === 'staff'
               ? 'bg-[#1E3B2B] text-white shadow-sm'
               : 'bg-white text-gray-700 hover:bg-gray-100 border border-border'
-          }`}
+            }`}
         >
           <KeyRound size={13} className={currentTab === 'staff' ? 'text-[#C39B54]' : 'text-gray-400'} />
           <span>Staff &amp; Roles</span>
@@ -491,11 +528,10 @@ export default function SuperAdminDashboardClient() {
 
         <Link
           href="/super-admin?tab=system"
-          className={`px-4 py-2 rounded-xl text-xs font-semibold transition-all flex items-center gap-1.5 shrink-0 ${
-            currentTab === 'system'
+          className={`px-4 py-2 rounded-xl text-xs font-semibold transition-all flex items-center gap-1.5 shrink-0 ${currentTab === 'system'
               ? 'bg-[#1E3B2B] text-white shadow-sm'
               : 'bg-white text-gray-700 hover:bg-gray-100 border border-border'
-          }`}
+            }`}
         >
           <Sliders size={13} className={currentTab === 'system' ? 'text-[#C39B54]' : 'text-gray-400'} />
           <span>System Controls</span>
@@ -506,11 +542,10 @@ export default function SuperAdminDashboardClient() {
 
         <Link
           href="/super-admin?tab=logs"
-          className={`px-4 py-2 rounded-xl text-xs font-semibold transition-all flex items-center gap-1.5 shrink-0 ${
-            currentTab === 'logs'
+          className={`px-4 py-2 rounded-xl text-xs font-semibold transition-all flex items-center gap-1.5 shrink-0 ${currentTab === 'logs'
               ? 'bg-[#1E3B2B] text-white shadow-sm'
               : 'bg-white text-gray-700 hover:bg-gray-100 border border-border'
-          }`}
+            }`}
         >
           <FileCode size={13} className={currentTab === 'logs' ? 'text-[#C39B54]' : 'text-gray-400'} />
           <span>Audit Logs</span>
@@ -603,9 +638,8 @@ export default function SuperAdminDashboardClient() {
               return (
                 <div
                   key={card.id}
-                  className={`bg-white rounded-2xl border-2 ${card.borderColor} p-5 hover:shadow-md transition-all duration-200 relative ${
-                    card.trend === 'alert' ? 'ring-1 ring-red-300' : ''
-                  }`}
+                  className={`bg-white rounded-2xl border-2 ${card.borderColor} p-5 hover:shadow-md transition-all duration-200 relative ${card.trend === 'alert' ? 'ring-1 ring-red-300' : ''
+                    }`}
                 >
                   <div className="flex items-start justify-between">
                     <div className={`p-2.5 rounded-xl ${card.color}`}>
@@ -635,13 +669,12 @@ export default function SuperAdminDashboardClient() {
                       {card.value}
                     </p>
                     <p
-                      className={`text-xs font-semibold mt-1 flex items-center gap-1 ${
-                        card.trend === 'alert'
+                      className={`text-xs font-semibold mt-1 flex items-center gap-1 ${card.trend === 'alert'
                           ? 'text-red-600'
                           : card.trend === 'warn'
-                          ? 'text-amber-600'
-                          : 'text-emerald-600'
-                      }`}
+                            ? 'text-amber-600'
+                            : 'text-emerald-600'
+                        }`}
                     >
                       {card.change}
                     </p>
@@ -766,73 +799,79 @@ export default function SuperAdminDashboardClient() {
                     </tr>
                   ) : (
                     liveOrders.slice(0, 10).map((order) => (
-                    <tr key={order.id} className="hover:bg-gray-50/70 transition-colors">
-                      <td className="py-3.5 px-4 font-mono font-bold text-gray-900">
-                        #{order.id.slice(0, 8).toUpperCase()}
-                      </td>
+                      <tr key={order.id} className="hover:bg-gray-50/70 transition-colors">
+                        <td className="py-3.5 px-4 font-mono font-bold text-gray-900">
+                          #{order.id.slice(0, 8).toUpperCase()}
+                        </td>
 
-                      <td className="py-3.5 px-4">
-                        <div className="font-semibold text-gray-900">
-                          {order.customerName || order.address?.fullName || order.userName || 'Guest Customer'}
-                        </div>
-                        <div className="text-[11px] text-gray-400">
-                          {order.customerEmail || order.email || '—'}
-                        </div>
-                      </td>
+                        <td className="py-3.5 px-4">
+                          <div className="font-semibold text-gray-900">
+                            {order.customerName || order.address?.fullName || order.userName || 'Guest Customer'}
+                          </div>
+                          <div className="text-[11px] text-gray-400">
+                            {order.customerEmail || order.email || '—'}
+                          </div>
+                        </td>
 
-                      <td className="py-3.5 px-4 text-gray-600">
-                        <div>
-                          {order.deliveryDate ||
-                            (Array.isArray(order.deliveryDates) && order.deliveryDates.length > 0
-                              ? order.deliveryDates.join(', ')
-                              : 'Standard Delivery')}
-                        </div>
-                        <div className="text-[11px] text-[#8C6B28] font-semibold">
-                          {slotNames[order.deliverySlot] || order.deliverySlot || 'Standard Slot'}
-                        </div>
-                      </td>
+                        <td className="py-3.5 px-4 text-gray-600">
+                          <div>
+                            {order.deliveryDate ||
+                              (Array.isArray(order.deliveryDates) && order.deliveryDates.length > 0
+                                ? order.deliveryDates.join(', ')
+                                : 'Standard Delivery')}
+                          </div>
+                          <div className="text-[11px] text-[#8C6B28] font-semibold">
+                            {slotNames[order.deliverySlot] || order.deliverySlot || 'Standard Slot'}
+                          </div>
+                        </td>
 
-                      <td className="py-3.5 px-4 font-bold text-gray-900">
-                        £{(order.total || 0).toFixed(2)}
-                      </td>
+                        <td className="py-3.5 px-4 font-bold text-gray-900">
+                          £{(order.total || 0).toFixed(2)}
+                        </td>
 
-                      <td className="py-3.5 px-4">
-                        <select
-                          value={order.status || 'Order Received'}
-                          onChange={(e) => handleInlineStatusChange(order.id, e.target.value)}
-                          className={`px-2.5 py-1 rounded-lg text-[11px] font-bold uppercase tracking-wider border cursor-pointer transition-colors focus:ring-2 focus:ring-[#1E3B2B] outline-none ${
-                            statusColors[order.status] || 'bg-gray-100 text-gray-700 border-gray-300'
-                          }`}
-                        >
-                          {ORDER_STATUS_OPTIONS.map((st) => (
-                            <option key={st} value={st} className="bg-white text-gray-900 font-semibold normal-case">
-                              {st}
-                            </option>
-                          ))}
-                        </select>
-                      </td>
-
-                      <td className="py-3.5 px-4 text-right">
-                        <div className="flex items-center justify-end gap-1.5">
-                          <button
-                            onClick={() => handleOpenOrderModal(order, true)}
-                            className="px-2.5 py-1 rounded-lg text-[#1E3B2B] bg-[#1E3B2B]/5 hover:bg-[#1E3B2B] hover:text-white transition-all text-xs font-bold flex items-center gap-1 cursor-pointer"
-                            title="Edit Full Order Details"
+                        <td className="py-3.5 px-4">
+                          <select
+                            value={order.status || 'Order Received'}
+                            onChange={(e) => handleInlineStatusChange(order.id, e.target.value)}
+                            className={`px-2.5 py-1 rounded-lg text-[11px] font-bold uppercase tracking-wider border cursor-pointer transition-colors focus:ring-2 focus:ring-[#1E3B2B] outline-none ${statusColors[order.status] || 'bg-gray-100 text-gray-700 border-gray-300'
+                              }`}
                           >
-                            <Edit size={13} />
-                            <span>Edit</span>
-                          </button>
-                          <button
-                            onClick={() => handleOpenOrderModal(order, false)}
-                            className="p-1.5 rounded-lg text-gray-500 hover:text-gray-900 hover:bg-gray-100 transition-colors cursor-pointer"
-                            title="View Full Summary"
-                          >
-                            <Eye size={15} />
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                  ))
+                            {ORDER_STATUS_OPTIONS.map((st) => (
+                              <option key={st} value={st} className="bg-white text-gray-900 font-semibold normal-case">
+                                {st}
+                              </option>
+                            ))}
+                          </select>
+                        </td>
+
+                        <td className="py-3.5 px-4 text-right">
+                          <div className="flex items-center justify-end gap-1.5">
+                            <button
+                              onClick={() => handleOpenOrderModal(order, true)}
+                              className="px-2.5 py-1 rounded-lg text-[#1E3B2B] bg-[#1E3B2B]/5 hover:bg-[#1E3B2B] hover:text-white transition-all text-xs font-bold flex items-center gap-1 cursor-pointer"
+                              title="Edit Full Order Details"
+                            >
+                              <Edit size={13} />
+                              <span>Edit</span>
+                            </button>
+                            <button
+                              onClick={() => handleOpenOrderModal(order, false)}
+                              className="p-1.5 rounded-lg text-gray-500 hover:text-gray-900 hover:bg-gray-100 transition-colors cursor-pointer"
+                              title="View Full Summary"
+                            >
+                              <Eye size={15} />
+                            </button>
+                            <button
+                              onClick={() => setDeletingOrder(order)}
+                              className="p-1.5 rounded-lg text-red-500 hover:text-white hover:bg-red-600 transition-colors cursor-pointer"
+                              title="Delete Order"
+                            >
+                              <Trash2 size={15} />
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    ))
                   )}
                 </tbody>
               </table>
@@ -886,313 +925,319 @@ export default function SuperAdminDashboardClient() {
             </div>
 
             <div className="flex-1 overflow-y-auto px-6 py-4 space-y-4">
-            {/* Editable Mode Form */}
-            {isEditingOrder ? (
-              <div className="space-y-4 text-xs">
-                <div className="p-3 bg-amber-50 rounded-2xl border border-amber-200 text-amber-900 text-[11px] font-medium flex items-center gap-2">
-                  <ShieldCheck size={16} className="text-[#C39B54] shrink-0" />
-                  <span>You have Super Admin authority to modify status, dates, slots, pricing, and address notes.</span>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div>
-                    <label className="block text-gray-700 font-bold mb-1">Order Status</label>
-                    <select
-                      value={editFormData.status || 'Order Received'}
-                      onChange={(e) => setEditFormData({ ...editFormData, status: e.target.value })}
-                      className="w-full p-2.5 rounded-xl border border-gray-300 font-semibold text-xs focus:ring-2 focus:ring-[#1E3B2B] outline-none"
-                    >
-                      {ORDER_STATUS_OPTIONS.map((st) => (
-                        <option key={st} value={st}>
-                          {st}
-                        </option>
-                      ))}
-                    </select>
+              {/* Editable Mode Form */}
+              {isEditingOrder ? (
+                <div className="space-y-4 text-xs">
+                  <div className="p-3 bg-amber-50 rounded-2xl border border-amber-200 text-amber-900 text-[11px] font-medium flex items-center gap-2">
+                    <ShieldCheck size={16} className="text-[#C39B54] shrink-0" />
+                    <span>You have Super Admin authority to modify status, dates, slots, pricing, and address notes.</span>
                   </div>
 
-                  <div>
-                    <label className="block text-gray-700 font-bold mb-1">Total Amount (£)</label>
-                    <input
-                      type="number"
-                      step="0.01"
-                      value={editFormData.total !== undefined ? editFormData.total : ''}
-                      onChange={(e) => setEditFormData({ ...editFormData, total: e.target.value })}
-                      className="w-full p-2.5 rounded-xl border border-gray-300 font-mono font-bold text-xs focus:ring-2 focus:ring-[#1E3B2B] outline-none"
-                    />
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div>
-                    <label className="block text-gray-700 font-bold mb-1">Delivery Date</label>
-                    <input
-                      type="text"
-                      value={editFormData.deliveryDate || ''}
-                      onChange={(e) => setEditFormData({ ...editFormData, deliveryDate: e.target.value })}
-                      placeholder="e.g. 2026-11-30 or Monday"
-                      className="w-full p-2.5 rounded-xl border border-gray-300 text-xs focus:ring-2 focus:ring-[#1E3B2B] outline-none"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="block text-gray-700 font-bold mb-1">Delivery Slot</label>
-                    <select
-                      value={editFormData.deliverySlot || 'slot-1'}
-                      onChange={(e) => setEditFormData({ ...editFormData, deliverySlot: e.target.value })}
-                      className="w-full p-2.5 rounded-xl border border-gray-300 text-xs focus:ring-2 focus:ring-[#1E3B2B] outline-none"
-                    >
-                      <option value="slot-1">{slotNames['slot-1'] || 'Morning'}</option>
-                      <option value="slot-2">{slotNames['slot-2'] || 'Afternoon'}</option>
-                      <option value="slot-3">{slotNames['slot-3'] || 'Evening'}</option>
-                    </select>
-                  </div>
-                </div>
-
-                <div className="p-3.5 bg-gray-50 rounded-2xl border border-border space-y-3">
-                  <span className="font-bold text-gray-900 block text-xs">Customer Contact Info</span>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <div>
-                      <label className="block text-gray-500 text-[10px] uppercase font-bold mb-0.5">Name</label>
-                      <input
-                        type="text"
-                        value={editFormData.customerName || ''}
-                        onChange={(e) => setEditFormData({ ...editFormData, customerName: e.target.value })}
-                        className="w-full p-2 rounded-lg border border-gray-300 bg-white text-xs"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-gray-500 text-[10px] uppercase font-bold mb-0.5">Email</label>
-                      <input
-                        type="email"
-                        value={editFormData.customerEmail || ''}
-                        onChange={(e) => setEditFormData({ ...editFormData, customerEmail: e.target.value })}
-                        className="w-full p-2 rounded-lg border border-gray-300 bg-white text-xs"
-                      />
-                    </div>
-                  </div>
-                  <div>
-                    <label className="block text-gray-500 text-[10px] uppercase font-bold mb-0.5">Phone</label>
-                    <input
-                      type="text"
-                      value={editFormData.customerPhone || ''}
-                      onChange={(e) => setEditFormData({ ...editFormData, customerPhone: e.target.value })}
-                      placeholder="e.g. +44 7123 456789"
-                      className="w-full p-2 rounded-lg border border-gray-300 bg-white text-xs"
-                    />
-                  </div>
-                </div>
-
-                <div className="p-3.5 bg-gray-50 rounded-2xl border border-border space-y-3">
-                  <span className="font-bold text-gray-900 block text-xs">Delivery Address Details</span>
-                  <div className="space-y-2">
-                    <input
-                      type="text"
-                      value={editFormData.addressLine1 || ''}
-                      onChange={(e) => setEditFormData({ ...editFormData, addressLine1: e.target.value })}
-                      placeholder="Street Address & Flat Number"
-                      className="w-full p-2 rounded-lg border border-gray-300 bg-white text-xs"
-                    />
-                    <div className="grid grid-cols-2 gap-2">
-                      <input
-                        type="text"
-                        value={editFormData.city || ''}
-                        onChange={(e) => setEditFormData({ ...editFormData, city: e.target.value })}
-                        placeholder="City"
-                        className="p-2 rounded-lg border border-gray-300 bg-white text-xs"
-                      />
-                      <input
-                        type="text"
-                        value={editFormData.postcode || ''}
-                        onChange={(e) => setEditFormData({ ...editFormData, postcode: e.target.value })}
-                        placeholder="Postcode (e.g. W2 1NY)"
-                        className="p-2 rounded-lg border border-gray-300 bg-white text-xs font-mono font-bold uppercase"
-                      />
-                    </div>
-                    <input
-                      type="text"
-                      value={editFormData.instructions || ''}
-                      onChange={(e) => setEditFormData({ ...editFormData, instructions: e.target.value })}
-                      placeholder="Gate code, concierge instructions, or safe place"
-                      className="w-full p-2 rounded-lg border border-gray-300 bg-white text-xs"
-                    />
-                  </div>
-                </div>
-
-                <div>
-                  <label className="block text-gray-700 font-bold mb-1">Super Admin Internal Notes</label>
-                  <textarea
-                    rows={2}
-                    value={editFormData.adminNotes || ''}
-                    onChange={(e) => setEditFormData({ ...editFormData, adminNotes: e.target.value })}
-                    placeholder="Add special chef notes or delivery dispatch instructions..."
-                    className="w-full p-2.5 rounded-xl border border-gray-300 text-xs focus:ring-2 focus:ring-[#1E3B2B] outline-none"
-                  />
-                </div>
-
-                <div className="pt-2 flex items-center justify-between gap-3 border-t border-border">
-                  <button
-                    onClick={() => {
-                      handleInlineStatusChange(selectedOrder.id, 'Cancelled');
-                      toast.success(`Order #${selectedOrder.id.slice(-6).toUpperCase()} marked as Cancelled`);
-                      setSelectedOrder(null);
-                    }}
-                    className="px-4 py-2.5 rounded-xl border border-red-200 text-red-600 hover:bg-red-50 text-xs font-bold transition-all cursor-pointer"
-                  >
-                    Cancel Order
-                  </button>
-
-                  <div className="flex items-center gap-2">
-                    <button
-                      onClick={() => setIsEditingOrder(false)}
-                      className="px-4 py-2.5 rounded-xl bg-gray-100 hover:bg-gray-200 text-gray-700 text-xs font-bold transition-all cursor-pointer"
-                    >
-                      Discard
-                    </button>
-                    <button
-                      onClick={handleSaveOrderEdits}
-                      disabled={savingOrder}
-                      className="px-5 py-2.5 rounded-xl bg-[#1E3B2B] hover:bg-[#284f3a] text-white text-xs font-extrabold flex items-center gap-1.5 transition-all shadow-md active:scale-95 cursor-pointer disabled:opacity-50"
-                    >
-                      {savingOrder ? (
-                        <>
-                          <span className="w-3.5 h-3.5 border-2 border-white border-t-transparent rounded-full animate-spin" />
-                          <span>Saving...</span>
-                        </>
-                      ) : (
-                        <>
-                          <Save size={14} />
-                          <span>Save All Changes</span>
-                        </>
-                      )}
-                    </button>
-                  </div>
-                </div>
-              </div>
-            ) : (
-              /* View Mode Display */
-              <div className="space-y-4 text-xs">
-                <div className="grid grid-cols-2 gap-3 p-3.5 rounded-2xl bg-gray-50 border border-border">
-                  <div>
-                    <span className="text-gray-400 block text-[10px] uppercase font-bold">Customer</span>
-                    <span className="font-bold text-gray-900 text-sm">
-                      {selectedOrder.customerName || selectedOrder.address?.fullName || selectedOrder.userName || 'Guest Customer'}
-                    </span>
-                    <div className="text-gray-500 text-[11px] mt-0.5">
-                      {selectedOrder.customerEmail || selectedOrder.email || 'No email provided'}
-                    </div>
-                    {(selectedOrder.customerPhone || selectedOrder.phone || selectedOrder.address?.phone) && (
-                      <div className="text-gray-500 text-[11px] mt-0.5">
-                        {selectedOrder.customerPhone || selectedOrder.phone || selectedOrder.address?.phone}
-                      </div>
-                    )}
-                  </div>
-                  <div className="text-right">
-                    <span className="text-gray-400 block text-[10px] uppercase font-bold">Total Amount</span>
-                    <span className="font-black text-gray-900 text-lg text-emerald-700">
-                      £{(selectedOrder.total || 0).toFixed(2)}
-                    </span>
-                    <div className="mt-1">
-                      <span
-                        className={`inline-block px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider border ${
-                          statusColors[selectedOrder.status] || 'bg-gray-100 text-gray-700'
-                        }`}
+                      <label className="block text-gray-700 font-bold mb-1">Order Status</label>
+                      <select
+                        value={editFormData.status || 'Order Received'}
+                        onChange={(e) => setEditFormData({ ...editFormData, status: e.target.value })}
+                        className="w-full p-2.5 rounded-xl border border-gray-300 font-semibold text-xs focus:ring-2 focus:ring-[#1E3B2B] outline-none"
                       >
-                        {selectedOrder.status || 'Order Received'}
-                      </span>
+                        {ORDER_STATUS_OPTIONS.map((st) => (
+                          <option key={st} value={st}>
+                            {st}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div>
+                      <label className="block text-gray-700 font-bold mb-1">Total Amount (£)</label>
+                      <input
+                        type="number"
+                        step="0.01"
+                        value={editFormData.total !== undefined ? editFormData.total : ''}
+                        onChange={(e) => setEditFormData({ ...editFormData, total: e.target.value })}
+                        className="w-full p-2.5 rounded-xl border border-gray-300 font-mono font-bold text-xs focus:ring-2 focus:ring-[#1E3B2B] outline-none"
+                      />
                     </div>
                   </div>
-                </div>
 
-                <div className="grid grid-cols-2 gap-3">
-                  <div className="p-3 bg-gray-50 rounded-xl border border-border">
-                    <span className="text-gray-400 block text-[10px] uppercase font-bold">Delivery Date</span>
-                    <span className="font-semibold text-gray-800">
-                      {selectedOrder.deliveryDate ||
-                        (Array.isArray(selectedOrder.deliveryDates) && selectedOrder.deliveryDates.length > 0
-                          ? selectedOrder.deliveryDates.join(', ')
-                          : 'Scheduled Route')}
-                    </span>
-                  </div>
-                  <div className="p-3 bg-gray-50 rounded-xl border border-border">
-                    <span className="text-gray-400 block text-[10px] uppercase font-bold">Delivery Slot</span>
-                    <span className="font-semibold text-[#8C6B28]">
-                      {slotNames[selectedOrder.deliverySlot] || selectedOrder.deliverySlot || 'Standard Slot'}
-                    </span>
-                  </div>
-                </div>
-
-                {(selectedOrder.address || selectedOrder.deliveryAddress) && (() => {
-                  const addr = selectedOrder.address || selectedOrder.deliveryAddress;
-                  const note = addr.instructions || selectedOrder.notes || selectedOrder.deliveryInstructions || selectedOrder.specialInstructions;
-                  return (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <div>
-                      <span className="text-gray-400 block text-[10px] uppercase font-bold mb-1">
-                        Delivery Address
-                      </span>
-                      <p className="text-gray-700 bg-gray-50 p-3 rounded-xl border border-border leading-relaxed">
-                        {addr.addressLine1 || addr.street || addr.addressLine2 || ''}
-                        <br />
-                        {addr.city || 'London'} <strong className="text-gray-900 font-mono">{addr.postcode || ''}</strong>
-                        {note && (
-                          <span className="block mt-1 text-[11px] text-amber-800 font-medium">
-                            Note: {note}
-                          </span>
+                      <label className="block text-gray-700 font-bold mb-1">Delivery Date</label>
+                      <input
+                        type="text"
+                        value={editFormData.deliveryDate || ''}
+                        onChange={(e) => setEditFormData({ ...editFormData, deliveryDate: e.target.value })}
+                        placeholder="e.g. 2026-11-30 or Monday"
+                        className="w-full p-2.5 rounded-xl border border-gray-300 text-xs focus:ring-2 focus:ring-[#1E3B2B] outline-none"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-gray-700 font-bold mb-1">Delivery Slot</label>
+                      <select
+                        value={editFormData.deliverySlot || 'slot-1'}
+                        onChange={(e) => setEditFormData({ ...editFormData, deliverySlot: e.target.value })}
+                        className="w-full p-2.5 rounded-xl border border-gray-300 text-xs focus:ring-2 focus:ring-[#1E3B2B] outline-none"
+                      >
+                        <option value="slot-1">{slotNames['slot-1'] || 'Morning'}</option>
+                        <option value="slot-2">{slotNames['slot-2'] || 'Afternoon'}</option>
+                        <option value="slot-3">{slotNames['slot-3'] || 'Evening'}</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  <div className="p-3.5 bg-gray-50 rounded-2xl border border-border space-y-3">
+                    <span className="font-bold text-gray-900 block text-xs">Customer Contact Info</span>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      <div>
+                        <label className="block text-gray-500 text-[10px] uppercase font-bold mb-0.5">Name</label>
+                        <input
+                          type="text"
+                          value={editFormData.customerName || ''}
+                          onChange={(e) => setEditFormData({ ...editFormData, customerName: e.target.value })}
+                          className="w-full p-2 rounded-lg border border-gray-300 bg-white text-xs"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-gray-500 text-[10px] uppercase font-bold mb-0.5">Email</label>
+                        <input
+                          type="email"
+                          value={editFormData.customerEmail || ''}
+                          onChange={(e) => setEditFormData({ ...editFormData, customerEmail: e.target.value })}
+                          className="w-full p-2 rounded-lg border border-gray-300 bg-white text-xs"
+                        />
+                      </div>
+                    </div>
+                    <div>
+                      <label className="block text-gray-500 text-[10px] uppercase font-bold mb-0.5">Phone</label>
+                      <input
+                        type="text"
+                        value={editFormData.customerPhone || ''}
+                        onChange={(e) => setEditFormData({ ...editFormData, customerPhone: e.target.value })}
+                        placeholder="e.g. +44 7123 456789"
+                        className="w-full p-2 rounded-lg border border-gray-300 bg-white text-xs"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="p-3.5 bg-gray-50 rounded-2xl border border-border space-y-3">
+                    <span className="font-bold text-gray-900 block text-xs">Delivery Address Details</span>
+                    <div className="space-y-2">
+                      <input
+                        type="text"
+                        value={editFormData.addressLine1 || ''}
+                        onChange={(e) => setEditFormData({ ...editFormData, addressLine1: e.target.value })}
+                        placeholder="Street Address & Flat Number"
+                        className="w-full p-2 rounded-lg border border-gray-300 bg-white text-xs"
+                      />
+                      <div className="grid grid-cols-2 gap-2">
+                        <input
+                          type="text"
+                          value={editFormData.city || ''}
+                          onChange={(e) => setEditFormData({ ...editFormData, city: e.target.value })}
+                          placeholder="City"
+                          className="p-2 rounded-lg border border-gray-300 bg-white text-xs"
+                        />
+                        <input
+                          type="text"
+                          value={editFormData.postcode || ''}
+                          onChange={(e) => setEditFormData({ ...editFormData, postcode: e.target.value })}
+                          placeholder="Postcode (e.g. W2 1NY)"
+                          className="p-2 rounded-lg border border-gray-300 bg-white text-xs font-mono font-bold uppercase"
+                        />
+                      </div>
+                      <input
+                        type="text"
+                        value={editFormData.instructions || ''}
+                        onChange={(e) => setEditFormData({ ...editFormData, instructions: e.target.value })}
+                        placeholder="Gate code, concierge instructions, or safe place"
+                        className="w-full p-2 rounded-lg border border-gray-300 bg-white text-xs"
+                      />
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-gray-700 font-bold mb-1">Super Admin Internal Notes</label>
+                    <textarea
+                      rows={2}
+                      value={editFormData.adminNotes || ''}
+                      onChange={(e) => setEditFormData({ ...editFormData, adminNotes: e.target.value })}
+                      placeholder="Add special chef notes or delivery dispatch instructions..."
+                      className="w-full p-2.5 rounded-xl border border-gray-300 text-xs focus:ring-2 focus:ring-[#1E3B2B] outline-none"
+                    />
+                  </div>
+
+                  <div className="pt-2 flex items-center justify-between gap-3 border-t border-border">
+                    <button
+                      onClick={() => {
+                        handleInlineStatusChange(selectedOrder.id, 'Cancelled');
+                        toast.success(`Order #${selectedOrder.id.slice(-6).toUpperCase()} marked as Cancelled`);
+                        setSelectedOrder(null);
+                      }}
+                      className="px-4 py-2.5 rounded-xl border border-red-200 text-red-600 hover:bg-red-50 text-xs font-bold transition-all cursor-pointer"
+                    >
+                      Cancel Order
+                    </button>
+
+                    <div className="flex items-center gap-2">
+                      <button
+                        onClick={() => setIsEditingOrder(false)}
+                        className="px-4 py-2.5 rounded-xl bg-gray-100 hover:bg-gray-200 text-gray-700 text-xs font-bold transition-all cursor-pointer"
+                      >
+                        Discard
+                      </button>
+                      <button
+                        onClick={handleSaveOrderEdits}
+                        disabled={savingOrder}
+                        className="px-5 py-2.5 rounded-xl bg-[#1E3B2B] hover:bg-[#284f3a] text-white text-xs font-extrabold flex items-center gap-1.5 transition-all shadow-md active:scale-95 cursor-pointer disabled:opacity-50"
+                      >
+                        {savingOrder ? (
+                          <>
+                            <span className="w-3.5 h-3.5 border-2 border-white border-t-transparent rounded-full animate-spin" />
+                            <span>Saving...</span>
+                          </>
+                        ) : (
+                          <>
+                            <Save size={14} />
+                            <span>Save All Changes</span>
+                          </>
                         )}
-                      </p>
+                      </button>
                     </div>
-                  );
-                })()}
-
-                {selectedOrder.adminNotes && (
-                  <div className="p-3 bg-purple-50 rounded-xl border border-purple-200 text-purple-950">
-                    <span className="text-[10px] uppercase font-bold text-purple-700 block mb-0.5">Super Admin Notes</span>
-                    <p className="text-xs">{selectedOrder.adminNotes}</p>
                   </div>
-                )}
-
-                <div>
-                  <span className="text-gray-400 block text-[10px] uppercase font-bold mb-2">
-                    Items in Feast ({selectedOrder.items?.length || 0})
-                  </span>
-                  <div className="space-y-2 max-h-48 overflow-y-auto">
-                    {selectedOrder.items?.map((item: any, iIdx: number) => (
-                      <div
-                        key={iIdx}
-                        className="p-2.5 rounded-xl bg-gray-50 border border-border flex items-center justify-between"
-                      >
-                        <div>
-                          <div className="font-semibold text-gray-900">{item.name || item.title}</div>
-                          <div className="text-[10px] text-gray-400">Qty: {item.quantity || 1}</div>
-                        </div>
-                        <div className="font-bold text-gray-900">
-                          £{(item.price || 0).toFixed(2)}
-                        </div>
+                </div>
+              ) : (
+                /* View Mode Display */
+                <div className="space-y-4 text-xs">
+                  <div className="grid grid-cols-2 gap-3 p-3.5 rounded-2xl bg-gray-50 border border-border">
+                    <div>
+                      <span className="text-gray-400 block text-[10px] uppercase font-bold">Customer</span>
+                      <span className="font-bold text-gray-900 text-sm">
+                        {selectedOrder.customerName || selectedOrder.address?.fullName || selectedOrder.userName || 'Guest Customer'}
+                      </span>
+                      <div className="text-gray-500 text-[11px] mt-0.5">
+                        {selectedOrder.customerEmail || selectedOrder.email || 'No email provided'}
                       </div>
-                    ))}
+                      {(selectedOrder.customerPhone || selectedOrder.phone || selectedOrder.address?.phone) && (
+                        <div className="text-gray-500 text-[11px] mt-0.5">
+                          {selectedOrder.customerPhone || selectedOrder.phone || selectedOrder.address?.phone}
+                        </div>
+                      )}
+                    </div>
+                    <div className="text-right">
+                      <span className="text-gray-400 block text-[10px] uppercase font-bold">Total Amount</span>
+                      <span className="font-black text-gray-900 text-lg text-emerald-700">
+                        £{(selectedOrder.total || 0).toFixed(2)}
+                      </span>
+                      <div className="mt-1">
+                        <span
+                          className={`inline-block px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider border ${statusColors[selectedOrder.status] || 'bg-gray-100 text-gray-700'
+                            }`}
+                        >
+                          {selectedOrder.status || 'Order Received'}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-3">
+                    <div className="p-3 bg-gray-50 rounded-xl border border-border">
+                      <span className="text-gray-400 block text-[10px] uppercase font-bold">Delivery Date</span>
+                      <span className="font-semibold text-gray-800">
+                        {selectedOrder.deliveryDate ||
+                          (Array.isArray(selectedOrder.deliveryDates) && selectedOrder.deliveryDates.length > 0
+                            ? selectedOrder.deliveryDates.join(', ')
+                            : 'Scheduled Route')}
+                      </span>
+                    </div>
+                    <div className="p-3 bg-gray-50 rounded-xl border border-border">
+                      <span className="text-gray-400 block text-[10px] uppercase font-bold">Delivery Slot</span>
+                      <span className="font-semibold text-[#8C6B28]">
+                        {slotNames[selectedOrder.deliverySlot] || selectedOrder.deliverySlot || 'Standard Slot'}
+                      </span>
+                    </div>
+                  </div>
+
+                  {(selectedOrder.address || selectedOrder.deliveryAddress) && (() => {
+                    const addr = selectedOrder.address || selectedOrder.deliveryAddress;
+                    const note = addr.instructions || selectedOrder.notes || selectedOrder.deliveryInstructions || selectedOrder.specialInstructions;
+                    return (
+                      <div>
+                        <span className="text-gray-400 block text-[10px] uppercase font-bold mb-1">
+                          Delivery Address
+                        </span>
+                        <p className="text-gray-700 bg-gray-50 p-3 rounded-xl border border-border leading-relaxed">
+                          {addr.addressLine1 || addr.street || addr.addressLine2 || ''}
+                          <br />
+                          {addr.city || 'London'} <strong className="text-gray-900 font-mono">{addr.postcode || ''}</strong>
+                          {note && (
+                            <span className="block mt-1 text-[11px] text-amber-800 font-medium">
+                              Note: {note}
+                            </span>
+                          )}
+                        </p>
+                      </div>
+                    );
+                  })()}
+
+                  {selectedOrder.adminNotes && (
+                    <div className="p-3 bg-purple-50 rounded-xl border border-purple-200 text-purple-950">
+                      <span className="text-[10px] uppercase font-bold text-purple-700 block mb-0.5">Super Admin Notes</span>
+                      <p className="text-xs">{selectedOrder.adminNotes}</p>
+                    </div>
+                  )}
+
+                  <div>
+                    <span className="text-gray-400 block text-[10px] uppercase font-bold mb-2">
+                      Items in Feast ({selectedOrder.items?.length || 0})
+                    </span>
+                    <div className="space-y-2 max-h-48 overflow-y-auto">
+                      {selectedOrder.items?.map((item: any, iIdx: number) => (
+                        <div
+                          key={iIdx}
+                          className="p-2.5 rounded-xl bg-gray-50 border border-border flex items-center justify-between"
+                        >
+                          <div>
+                            <div className="font-semibold text-gray-900">{item.name || item.title}</div>
+                            <div className="text-[10px] text-gray-400">Qty: {item.quantity || 1}</div>
+                          </div>
+                          <div className="font-bold text-gray-900">
+                            £{(item.price || 0).toFixed(2)}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="pt-2 flex items-center justify-between gap-3 border-t border-border">
+                    <button
+                      onClick={() => handleOpenOrderModal(selectedOrder, true)}
+                      className="px-4 py-2.5 rounded-xl bg-[#1E3B2B] text-white font-bold text-xs hover:bg-[#284f3a] transition-all flex items-center gap-1.5 cursor-pointer shadow-xs"
+                    >
+                      <Edit size={13} />
+                      <span>Edit This Order</span>
+                    </button>
+                    <button
+                      onClick={() => setSelectedOrder(null)}
+                      className="px-4 py-2.5 rounded-xl bg-gray-100 hover:bg-gray-200 text-gray-700 font-semibold text-xs cursor-pointer"
+                    >
+                      Close
+                    </button>
                   </div>
                 </div>
-
-                <div className="pt-2 flex items-center justify-between gap-3 border-t border-border">
-                  <button
-                    onClick={() => handleOpenOrderModal(selectedOrder, true)}
-                    className="px-4 py-2.5 rounded-xl bg-[#1E3B2B] text-white font-bold text-xs hover:bg-[#284f3a] transition-all flex items-center gap-1.5 cursor-pointer shadow-xs"
-                  >
-                    <Edit size={13} />
-                    <span>Edit This Order</span>
-                  </button>
-                  <button
-                    onClick={() => setSelectedOrder(null)}
-                    className="px-4 py-2.5 rounded-xl bg-gray-100 hover:bg-gray-200 text-gray-700 font-semibold text-xs cursor-pointer"
-                  >
-                    Close
-                  </button>
-                </div>
-              </div>
-            )}
+              )}
             </div>
           </div>
         </div>
       )}
+      <SuperAdminDeleteModal
+        isOpen={Boolean(deletingOrder)}
+        itemLabel={deletingOrder ? `#${deletingOrder.id}` : undefined}
+        isDeleting={isDeletingOrder}
+        onCancel={() => setDeletingOrder(null)}
+        onConfirm={handleConfirmDeleteOrder}
+      />
     </div>
   );
 }

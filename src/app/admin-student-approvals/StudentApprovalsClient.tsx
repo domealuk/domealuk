@@ -14,7 +14,9 @@ import {
   Clock,
   CheckCircle2,
   XCircle,
+  Trash2,
 } from 'lucide-react';
+import SuperAdminDeleteModal from '@/components/admin/SuperAdminDeleteModal';
 import {
   collection,
   query,
@@ -24,7 +26,13 @@ import {
 } from 'firebase/firestore';
 import { db } from '@/lib/firebase';
 import { getApiUrl } from '@/lib/api';
-import { adminUpdateDoc, getAdminAuthHeaders } from '@/lib/adminFirestore';
+import { useAuth } from '@/context/AuthContext';
+import { isAdminEmail, isSuperAdminEmail } from '@/lib/adminAuth';
+import {
+  adminGetCollection,
+  adminUpdateDoc,
+  getAdminAuthHeaders,
+} from '@/lib/adminFirestore';
 import { toast } from 'sonner';
 
 type StudentUser = {
@@ -41,6 +49,30 @@ type StudentUser = {
 };
 
 export default function StudentApprovalsClient() {
+  const { user } = useAuth();
+  const isSuperAdmin = isSuperAdminEmail(user?.email);
+  const [deletingStudent, setDeletingStudent] = useState<StudentUser | null>(null);
+  const [isDeletingStudent, setIsDeletingStudent] = useState(false);
+
+  const handleConfirmDeleteStudent = async () => {
+    if (!deletingStudent) return;
+    setIsDeletingStudent(true);
+    try {
+      await adminUpdateDoc('users', deletingStudent.id, {
+        isStudent: false,
+        studentStatus: null,
+        studentOfficialEmail: null,
+        studentIdCardUrl: null,
+      });
+      setStudents((prev) => prev.filter((s) => s.id !== deletingStudent.id));
+      toast.success(`Student application for ${deletingStudent.name} deleted.`);
+      setDeletingStudent(null);
+    } catch (err: any) {
+      toast.error(`Failed to delete record: ${err?.message || 'Error'}`);
+    } finally {
+      setIsDeletingStudent(false);
+    }
+  };
   const [students, setStudents] = useState<StudentUser[]>([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
@@ -135,35 +167,78 @@ export default function StudentApprovalsClient() {
     }
   };
 
-  // Subscribe to students list
+  // Subscribe to students list once admin user is authenticated
   useEffect(() => {
-    const q = query(collection(db, 'users'), where('isStudent', '==', true));
-    const unsub = onSnapshot(q, (snap) => {
-      const fetched: StudentUser[] = [];
-      snap.docs.forEach((doc) => {
-        const data = doc.data();
-        fetched.push({
-          id: doc.id,
-          name: data.name || 'Unknown',
-          email: data.email || 'N/A',
-          phone: data.phone || 'N/A',
-          isStudent: data.isStudent,
-          studentStatus: data.studentStatus || 'Pending',
-          studentOfficialEmail: data.studentOfficialEmail || 'N/A',
-          studentIdCardUrl: data.studentIdCardUrl || '',
-          studentVerifiedAt: data.studentVerifiedAt,
-          studentDiscount: data.studentDiscount,
-        });
-      });
-      setStudents(fetched);
-      setLoading(false);
-    }, (err) => {
-      console.warn('StudentApprovalsClient snapshot handled:', err.message);
-      setLoading(false);
+    if (!user || !isAdminEmail(user.email)) return;
+
+    setLoading(true);
+    let fallbackInterval: ReturnType<typeof setInterval> | null = null;
+    let isFallbackActive = false;
+
+    const mapStudentDoc = (id: string, data: Record<string, any>): StudentUser => ({
+      id,
+      name: data.name || 'Unknown',
+      email: data.email || 'N/A',
+      phone: data.phone || 'N/A',
+      isStudent: Boolean(data.isStudent),
+      studentStatus: data.studentStatus || 'Pending',
+      studentOfficialEmail: data.studentOfficialEmail || 'N/A',
+      studentIdCardUrl: data.studentIdCardUrl || '',
+      studentVerifiedAt: data.studentVerifiedAt,
+      studentDiscount: data.studentDiscount,
     });
 
-    return () => unsub();
-  }, []);
+    const loadFallbackStudents = async () => {
+      try {
+        const allUsers = await adminGetCollection<Record<string, any>>('users');
+        if (allUsers) {
+          setStudents(
+            allUsers
+              .filter((u) => u.isStudent === true)
+              .map((u) => mapStudentDoc(u.id, u))
+          );
+        }
+      } catch (fallbackErr: any) {
+        console.warn('StudentApprovalsClient fallback failed:', fallbackErr?.message);
+      } finally {
+        setLoading(false);
+      }
+    };
+
+    const handleVisibilityOrFocus = () => {
+      if (isFallbackActive && document.visibilityState === 'visible') {
+        loadFallbackStudents();
+      }
+    };
+
+    const q = query(collection(db, 'users'), where('isStudent', '==', true));
+    const unsub = onSnapshot(
+      q,
+      (snap) => {
+        isFallbackActive = false;
+        setStudents(snap.docs.map((d) => mapStudentDoc(d.id, d.data())));
+        setLoading(false);
+      },
+      async (err) => {
+        console.warn('StudentApprovalsClient snapshot handled:', err.message);
+        isFallbackActive = true;
+        await loadFallbackStudents();
+        if (!fallbackInterval) {
+          fallbackInterval = setInterval(loadFallbackStudents, 8000);
+        }
+      }
+    );
+
+    window.addEventListener('focus', handleVisibilityOrFocus);
+    document.addEventListener('visibilitychange', handleVisibilityOrFocus);
+
+    return () => {
+      unsub();
+      if (fallbackInterval) clearInterval(fallbackInterval);
+      window.removeEventListener('focus', handleVisibilityOrFocus);
+      document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
+    };
+  }, [user]);
 
   const confirmStudentDecision = async () => {
     if (!pendingDecision) return;
@@ -182,6 +257,19 @@ export default function StudentApprovalsClient() {
       });
       const data = await res.json();
       if (res.ok && data.success) {
+        const nextStatus: 'Approved' | 'Declined' = action === 'approve' ? 'Approved' : 'Declined';
+        setStudents((prev) =>
+          prev.map((s) =>
+            s.id === student.id
+              ? {
+                  ...s,
+                  studentStatus: nextStatus,
+                  studentDiscount: action === 'approve' ? data.discountPercent : 0,
+                  studentVerifiedAt: { toDate: () => new Date() },
+                }
+              : s
+          )
+        );
         if (action === 'approve') {
           if (data.emailSent) {
             toast.success(`Student approved (${data.discountPercent}% off) & confirmation email delivered! 🎓`);
@@ -418,22 +506,34 @@ export default function StudentApprovalsClient() {
               {/* Details & Action side */}
               <div className="flex-1 flex flex-col justify-between min-w-0">
                 <div className="space-y-3">
-                  <div>
-                    <span
-                      className={`inline-flex items-center gap-1 text-[10px] font-800 px-2.5 py-0.5 rounded-full border mb-2 ${
-                        student.studentStatus === 'Approved'
-                          ? 'bg-green-50 text-green-700 border-green-200'
-                          : student.studentStatus === 'Declined'
-                            ? 'bg-red-50 text-red-600 border-red-200'
-                            : 'bg-blue-50 text-blue-700 border-blue-200'
-                      }`}
-                    >
-                      {student.studentStatus === 'Pending' && <Clock size={10} />}
-                      {student.studentStatus === 'Approved' && <CheckCircle2 size={10} />}
-                      {student.studentStatus === 'Declined' && <XCircle size={10} />}
-                      {student.studentStatus} Review
-                    </span>
-                    <h3 className="font-800 text-base text-foreground truncate">{student.name}</h3>
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <span
+                        className={`inline-flex items-center gap-1 text-[10px] font-800 px-2.5 py-0.5 rounded-full border mb-2 ${
+                          student.studentStatus === 'Approved'
+                            ? 'bg-green-50 text-green-700 border-green-200'
+                            : student.studentStatus === 'Declined'
+                              ? 'bg-red-50 text-red-600 border-red-200'
+                              : 'bg-blue-50 text-blue-700 border-blue-200'
+                        }`}
+                      >
+                        {student.studentStatus === 'Pending' && <Clock size={10} />}
+                        {student.studentStatus === 'Approved' && <CheckCircle2 size={10} />}
+                        {student.studentStatus === 'Declined' && <XCircle size={10} />}
+                        {student.studentStatus} Review
+                      </span>
+                      <h3 className="font-800 text-base text-foreground truncate">{student.name}</h3>
+                    </div>
+                    {isSuperAdmin && (
+                      <button
+                        type="button"
+                        onClick={() => setDeletingStudent(student)}
+                        className="p-1.5 rounded-lg text-red-600 bg-red-50 hover:bg-red-600 hover:text-white border border-red-200 transition-colors cursor-pointer shrink-0"
+                        title="Delete Student Application"
+                      >
+                        <Trash2 size={14} />
+                      </button>
+                    )}
                   </div>
 
                   <div className="space-y-1.5 text-xs text-muted-foreground">
@@ -508,6 +608,11 @@ export default function StudentApprovalsClient() {
                           await adminUpdateDoc('users', student.id, {
                             studentStatus: 'Pending',
                           });
+                          setStudents((prev) =>
+                            prev.map((s) =>
+                              s.id === student.id ? { ...s, studentStatus: 'Pending' } : s
+                            )
+                          );
                           toast.info('Returned to Pending status for re-review.');
                         } catch (e) {
                           toast.error('Failed to change status.');
@@ -703,6 +808,13 @@ export default function StudentApprovalsClient() {
           </div>
         </div>
       )}
+      <SuperAdminDeleteModal
+        isOpen={Boolean(deletingStudent)}
+        itemLabel={deletingStudent ? `${deletingStudent.name} (${deletingStudent.studentOfficialEmail})` : undefined}
+        isDeleting={isDeletingStudent}
+        onCancel={() => setDeletingStudent(null)}
+        onConfirm={handleConfirmDeleteStudent}
+      />
     </div>
   );
 }

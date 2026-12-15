@@ -8,6 +8,7 @@ import { isAdminEmail, isSuperAdminEmail } from '@/lib/adminAuth';
 import { doc, getDoc } from 'firebase/firestore';
 import { db } from '@/lib/firebase';
 import { adminSetDoc } from '@/lib/adminFirestore';
+import SuperAdminDeleteModal from '@/components/admin/SuperAdminDeleteModal';
 import { toast } from 'sonner';
 import {
   Layout,
@@ -43,6 +44,33 @@ export default function AdminCmsPage() {
   const { user, loading: authLoading } = useAuth();
   const [activeTab, setActiveTab] = useState<'homepage' | 'faq' | 'privacy' | 'terms' | 'emails' | 'other'>('homepage');
   const [homeSubTab, setHomeSubTab] = useState<'hero' | 'how' | 'why' | 'testimonials'>('hero');
+  const [pendingDelete, setPendingDelete] = useState<{
+    field: string;
+    index: number;
+    label: string;
+  } | null>(null);
+  const [isDeletingItem, setIsDeletingItem] = useState(false);
+
+  const handleConfirmDeleteItem = async () => {
+    if (!pendingDelete) return;
+    setIsDeletingItem(true);
+    try {
+      const currentArr = Array.isArray(content[pendingDelete.field])
+        ? [...content[pendingDelete.field]]
+        : [];
+      currentArr.splice(pendingDelete.index, 1);
+      const updatedContent = { ...content, [pendingDelete.field]: currentArr };
+      await adminSetDoc('settings', 'global', { [pendingDelete.field]: currentArr }, { merge: true });
+      setContent(updatedContent);
+      toast.success(`Deleted "${pendingDelete.label}" permanently.`);
+      setPendingDelete(null);
+    } catch (err: any) {
+      console.error('Error deleting CMS item:', err);
+      toast.error(err?.message || 'Failed to delete item.');
+    } finally {
+      setIsDeletingItem(false);
+    }
+  };
   const [termsSubTab, setTermsSubTab] = useState<'service' | 'business'>('service');
   const [emailSubTab, setEmailSubTab] = useState<'customerOrder' | 'adminOrder' | 'corporate' | 'welcome'>('customerOrder');
   
@@ -617,12 +645,15 @@ export default function AdminCmsPage() {
                             />
                             <button
                               type="button"
-                              onClick={() => {
-                                const pts = [...content.heroPoints];
-                                pts.splice(idx, 1);
-                                setContent({ ...content, heroPoints: pts });
-                              }}
+                              onClick={() =>
+                                setPendingDelete({
+                                  field: 'heroPoints',
+                                  index: idx,
+                                  label: pt || `Hero Bullet #${idx + 1}`,
+                                })
+                              }
                               className="text-red-500 hover:bg-red-50 p-2 rounded-lg"
+                              title="Delete Hero Bullet"
                             >
                               <Trash2 size={14} />
                             </button>
@@ -755,12 +786,15 @@ export default function AdminCmsPage() {
                         <div key={idx} className="p-3 rounded-xl border border-border bg-gray-50/50 space-y-2 relative">
                           <button
                             type="button"
-                            onClick={() => {
-                              const arr = [...content.whyChooseReasons];
-                              arr.splice(idx, 1);
-                              setContent({ ...content, whyChooseReasons: arr });
-                            }}
+                            onClick={() =>
+                              setPendingDelete({
+                                field: 'whyChooseReasons',
+                                index: idx,
+                                label: r.title || `USP #${idx + 1}`,
+                              })
+                            }
                             className="absolute top-2 right-2 text-red-500 hover:bg-red-50 p-1.5 rounded-lg"
+                            title="Delete USP"
                           >
                             <Trash2 size={14} />
                           </button>
@@ -839,12 +873,15 @@ export default function AdminCmsPage() {
                         <div key={idx} className="p-3.5 rounded-xl border border-border bg-gray-50/50 space-y-2 relative">
                           <button
                             type="button"
-                            onClick={() => {
-                              const arr = [...content.testimonialsList];
-                              arr.splice(idx, 1);
-                              setContent({ ...content, testimonialsList: arr });
-                            }}
+                            onClick={() =>
+                              setPendingDelete({
+                                field: 'testimonialsList',
+                                index: idx,
+                                label: t.name || `Review #${idx + 1}`,
+                              })
+                            }
                             className="absolute top-2 right-2 text-red-500 hover:bg-red-50 p-1.5 rounded-lg"
+                            title="Delete Review"
                           >
                             <Trash2 size={14} />
                           </button>
@@ -961,11 +998,13 @@ export default function AdminCmsPage() {
                         </span>
                         <button
                           type="button"
-                          onClick={() => {
-                            const arr = [...content.faqsList];
-                            arr.splice(idx, 1);
-                            setContent({ ...content, faqsList: arr });
-                          }}
+                          onClick={() =>
+                            setPendingDelete({
+                              field: 'faqsList',
+                              index: idx,
+                              label: faq.question || `FAQ #${idx + 1}`,
+                            })
+                          }
                           className="text-red-500 hover:bg-red-50 p-1.5 rounded-lg text-xs flex items-center gap-1"
                         >
                           <Trash2 size={14} /> Remove
@@ -1112,11 +1151,13 @@ export default function AdminCmsPage() {
                           </button>
                           <button
                             type="button"
-                            onClick={() => {
-                              const arr = [...content.privacySections];
-                              arr.splice(idx, 1);
-                              setContent({ ...content, privacySections: arr });
-                            }}
+                            onClick={() =>
+                              setPendingDelete({
+                                field: 'privacySections',
+                                index: idx,
+                                label: sec.title || `Privacy Clause #${idx + 1}`,
+                              })
+                            }
                             className="text-red-500 hover:bg-red-50 p-1 rounded-lg text-xs flex items-center gap-1 ml-2"
                             title="Delete Section"
                           >
@@ -1285,11 +1326,13 @@ export default function AdminCmsPage() {
                               </button>
                               <button
                                 type="button"
-                                onClick={() => {
-                                  const arr = [...content.termsSections];
-                                  arr.splice(idx, 1);
-                                  setContent({ ...content, termsSections: arr });
-                                }}
+                                onClick={() =>
+                                  setPendingDelete({
+                                    field: 'termsSections',
+                                    index: idx,
+                                    label: sec.title || `Terms Clause #${idx + 1}`,
+                                  })
+                                }
                                 className="text-red-500 hover:bg-red-50 p-1.5 rounded-lg ml-2"
                                 title="Delete Clause"
                               >
@@ -1424,11 +1467,13 @@ export default function AdminCmsPage() {
                               </button>
                               <button
                                 type="button"
-                                onClick={() => {
-                                  const arr = [...content.termsBusinessSections];
-                                  arr.splice(idx, 1);
-                                  setContent({ ...content, termsBusinessSections: arr });
-                                }}
+                                onClick={() =>
+                                  setPendingDelete({
+                                    field: 'termsBusinessSections',
+                                    index: idx,
+                                    label: sec.title || `Business Clause #${idx + 1}`,
+                                  })
+                                }
                                 className="text-red-500 hover:bg-red-50 p-1.5 rounded-lg ml-2"
                                 title="Delete Clause"
                               >
@@ -1756,6 +1801,13 @@ export default function AdminCmsPage() {
         </div>
 
       </div>
+      <SuperAdminDeleteModal
+        isOpen={Boolean(pendingDelete)}
+        itemLabel={pendingDelete?.label}
+        isDeleting={isDeletingItem}
+        onCancel={() => setPendingDelete(null)}
+        onConfirm={handleConfirmDeleteItem}
+      />
     </AdminLayout>
   );
 }

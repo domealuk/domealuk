@@ -67,6 +67,28 @@ function replaceSentinelsForClient(value: any): any {
   return value;
 }
 
+export async function adminGetCollection<T = Record<string, any>>(
+  collectionName: string
+): Promise<(T & { id: string })[] | null> {
+  const headers = await getAdminAuthHeaders();
+  const res = await fetch(`/api/admin/firestore?collection=${encodeURIComponent(collectionName)}`, {
+    method: 'GET',
+    headers,
+    cache: 'no-store',
+  });
+
+  if (res.status === 503) {
+    return null;
+  }
+
+  const json = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(json.error || `Request failed with status ${res.status}`);
+  }
+
+  return Array.isArray(json.docs) ? json.docs : [];
+}
+
 export async function adminSetDoc(
   collectionName: string,
   docId: string,

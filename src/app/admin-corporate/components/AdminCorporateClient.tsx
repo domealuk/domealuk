@@ -30,7 +30,9 @@ import {
 } from 'lucide-react';
 import { collection, query, onSnapshot, doc } from 'firebase/firestore';
 import { db } from '@/lib/firebase';
-import { adminUpdateDoc, adminDeleteDoc } from '@/lib/adminFirestore';
+import { adminUpdateDoc, adminDeleteDoc, adminGetCollection } from '@/lib/adminFirestore';
+import { parseFirestoreDate, getTimestampMillis } from '@/lib/orderHelpers';
+import SuperAdminDeleteModal from '@/components/admin/SuperAdminDeleteModal';
 import { toast } from 'sonner';
 import {
   getLocalCorporateInquiries,
@@ -59,6 +61,7 @@ export default function AdminCorporateClient() {
   const [statusFilter, setStatusFilter] = useState<string>('All');
   const [selectedInquiry, setSelectedInquiry] = useState<CorporateInquiry | null>(null);
   const [deleteConfirmId, setDeleteConfirmId] = useState<string | null>(null);
+  const [confirmRemovePdf, setConfirmRemovePdf] = useState(false);
 
   // Dynamic Menu & PDF Config State
   const [isConfigModalOpen, setIsConfigModalOpen] = useState(false);
@@ -88,39 +91,59 @@ export default function AdminCorporateClient() {
     window.addEventListener('domeal-corporate-config-updated', handleConfigUpdate);
     window.addEventListener('storage', handleCustomUpdate);
 
-    let unsub = () => {};
-    try {
-      const q = query(collection(db, 'corporateInquiries'));
-      unsub = onSnapshot(
-        q,
-        (snap) => {
-          if (!snap.empty) {
-            const fetched: CorporateInquiry[] = snap.docs.map((docSnap) => ({
-              id: docSnap.id,
-              ...(docSnap.data() as Omit<CorporateInquiry, 'id'>),
-            }));
+    let cancelled = false;
+    let unsub = () => { };
 
-            fetched.sort((a, b) => {
-              const aTime = typeof a.createdAt === 'string' ? new Date(a.createdAt).getTime() : a.createdAt?.toMillis?.() || 0;
-              const bTime = typeof b.createdAt === 'string' ? new Date(b.createdAt).getTime() : b.createdAt?.toMillis?.() || 0;
-              return bTime - aTime;
-            });
-
-            setInquiries(fetched);
-          } else {
-            setInquiries([]);
-          }
+    const loadInquiries = async () => {
+      try {
+        const docs = await adminGetCollection<CorporateInquiry>('corporateInquiries');
+        if (!cancelled && Array.isArray(docs)) {
+          docs.sort(
+            (a, b) => getTimestampMillis(b.createdAt) - getTimestampMillis(a.createdAt)
+          );
+          setInquiries(docs);
           setLoading(false);
-        },
-        (_err) => {
-          setLoading(false);
+          return;
         }
-      );
-    } catch (_err) {
-      setLoading(false);
-    }
+      } catch (err) {
+        console.warn('AdminCorporateClient adminGetCollection fallback:', err);
+      }
 
-    let unsubConfig = () => {};
+      if (cancelled) return;
+      try {
+        const q = query(collection(db, 'corporateInquiries'));
+        unsub = onSnapshot(
+          q,
+          (snap) => {
+            if (cancelled) return;
+            if (!snap.empty) {
+              const fetched: CorporateInquiry[] = snap.docs.map((docSnap) => ({
+                id: docSnap.id,
+                ...(docSnap.data() as Omit<CorporateInquiry, 'id'>),
+              }));
+
+              fetched.sort(
+                (a, b) => getTimestampMillis(b.createdAt) - getTimestampMillis(a.createdAt)
+              );
+
+              setInquiries(fetched);
+            } else {
+              setInquiries([]);
+            }
+            setLoading(false);
+          },
+          (_err) => {
+            if (!cancelled) setLoading(false);
+          }
+        );
+      } catch (_err) {
+        if (!cancelled) setLoading(false);
+      }
+    };
+
+    loadInquiries();
+
+    let unsubConfig = () => { };
     try {
       unsubConfig = onSnapshot(
         doc(db, 'settings', 'corporateConfig'),
@@ -138,9 +161,10 @@ export default function AdminCorporateClient() {
           console.warn('CorporateConfig snapshot handled:', err.message);
         }
       );
-    } catch (_err) {}
+    } catch (_err) { }
 
     return () => {
+      cancelled = true;
       window.removeEventListener('domeal-corporate-updated', handleCustomUpdate);
       window.removeEventListener('domeal-corporate-config-updated', handleConfigUpdate);
       window.removeEventListener('storage', handleCustomUpdate);
@@ -162,7 +186,7 @@ export default function AdminCorporateClient() {
       await adminUpdateDoc('corporateInquiries', id, {
         status: newStatus,
       });
-    } catch (_err) {}
+    } catch (_err) { }
   };
 
   const handleDelete = async (id: string) => {
@@ -176,7 +200,7 @@ export default function AdminCorporateClient() {
 
     try {
       await adminDeleteDoc('corporateInquiries', id);
-    } catch (_err) {}
+    } catch (_err) { }
   };
 
   // PDF File Upload Handler
@@ -415,11 +439,10 @@ export default function AdminCorporateClient() {
             <button
               key={status}
               onClick={() => setStatusFilter(status)}
-              className={`px-3.5 py-1.5 rounded-xl text-xs font-700 transition-all ${
-                statusFilter === status
-                  ? 'bg-[#1E3B2B] text-white shadow-sm'
-                  : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-              }`}
+              className={`px-3.5 py-1.5 rounded-xl text-xs font-700 transition-all ${statusFilter === status
+                ? 'bg-[#1E3B2B] text-white shadow-sm'
+                : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                }`}
             >
               {status}
             </button>
@@ -492,28 +515,25 @@ export default function AdminCorporateClient() {
                     </td>
 
                     <td className="py-4 px-4 whitespace-nowrap text-slate-500 font-500">
-                      {item.createdAt?.toDate
-                        ? item.createdAt.toDate().toLocaleDateString('en-GB', {
-                            day: '2-digit',
-                            month: 'short',
-                            year: 'numeric'
-                          })
-                        : 'Recent'}
+                      {parseFirestoreDate(item.createdAt)?.toLocaleDateString('en-GB', {
+                        day: '2-digit',
+                        month: 'short',
+                        year: 'numeric',
+                      }) || 'Recent'}
                     </td>
 
                     <td className="py-4 px-4 whitespace-nowrap">
                       <select
                         value={item.status}
                         onChange={(e) => handleStatusChange(item.id, e.target.value as any)}
-                        className={`text-xs font-800 px-2.5 py-1 rounded-lg border focus:outline-none cursor-pointer ${
-                          item.status === 'New'
-                            ? 'bg-blue-50 text-blue-700 border-blue-200'
-                            : item.status === 'Contacted'
+                        className={`text-xs font-800 px-2.5 py-1 rounded-lg border focus:outline-none cursor-pointer ${item.status === 'New'
+                          ? 'bg-blue-50 text-blue-700 border-blue-200'
+                          : item.status === 'Contacted'
                             ? 'bg-amber-50 text-amber-700 border-amber-200'
                             : item.status === 'Confirmed'
-                            ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                            : 'bg-red-50 text-red-600 border-red-200'
-                        }`}
+                              ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                              : 'bg-red-50 text-red-600 border-red-200'
+                          }`}
                       >
                         <option value="New">New Request</option>
                         <option value="Contacted">Contacted</option>
@@ -786,7 +806,7 @@ export default function AdminCorporateClient() {
 
                         <button
                           type="button"
-                          onClick={() => setConfig({ ...config, pdfMenuUrl: '', pdfFileName: '' })}
+                          onClick={() => setConfirmRemovePdf(true)}
                           className="p-2.5 rounded-xl bg-red-50 text-red-600 hover:bg-red-100 border border-red-200 transition-all"
                           title="Remove custom PDF (revert to dynamic template)"
                         >
@@ -1099,6 +1119,18 @@ export default function AdminCorporateClient() {
           </div>
         </div>
       )}
+      <SuperAdminDeleteModal
+        isOpen={confirmRemovePdf}
+        itemLabel={config.pdfFileName || 'Custom Corporate PDF'}
+        onCancel={() => setConfirmRemovePdf(false)}
+        onConfirm={() => {
+          const nextConfig = { ...config, pdfMenuUrl: '', pdfFileName: '' };
+          setConfig(nextConfig);
+          saveLocalCorporateMenuConfig(nextConfig);
+          setConfirmRemovePdf(false);
+          toast.success('Custom PDF removed and saved.');
+        }}
+      />
     </div>
   );
 }

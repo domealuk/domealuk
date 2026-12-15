@@ -21,17 +21,23 @@ import {
   X,
   CreditCard,
   UserCheck,
+  Trash2,
 } from 'lucide-react';
 import { collection, onSnapshot, query, orderBy } from 'firebase/firestore';
 import { db } from '@/lib/firebase';
 import { useAuth } from '@/context/AuthContext';
-import { isAdminEmail } from '@/lib/adminAuth';
+import { isAdminEmail, isSuperAdminEmail } from '@/lib/adminAuth';
+import { adminDeleteDoc, adminGetCollection } from '@/lib/adminFirestore';
+import SuperAdminDeleteModal from '@/components/admin/SuperAdminDeleteModal';
+import { toast } from 'sonner';
 import {
   isOrderPaid,
   isOrderCountableInRevenue,
   isOrderSpentByCustomer,
   isRenewalOrder,
   isSubscriptionOrder,
+  parseFirestoreDate,
+  getTimestampMillis,
 } from '@/lib/orderHelpers';
 
 const getEpochTime = (val: any): number => {
@@ -57,6 +63,25 @@ export default function AdminCustomersClient() {
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const { user } = useAuth();
+  const isSuperAdmin = isSuperAdminEmail(user?.email);
+  const [deletingCustomer, setDeletingCustomer] = useState<any | null>(null);
+  const [isDeletingCustomer, setIsDeletingCustomer] = useState(false);
+
+  const handleConfirmDeleteCustomer = async () => {
+    if (!deletingCustomer) return;
+    setIsDeletingCustomer(true);
+    try {
+      await adminDeleteDoc('users', deletingCustomer.id);
+      setUsers((prev) => prev.filter((usr) => usr.id !== deletingCustomer.id));
+      if (expandedId === deletingCustomer.id) setExpandedId(null);
+      toast.success(`Customer ${deletingCustomer.name || deletingCustomer.email || deletingCustomer.id} deleted.`);
+      setDeletingCustomer(null);
+    } catch (err: any) {
+      toast.error(`Failed to delete customer: ${err?.message || 'Error'}`);
+    } finally {
+      setIsDeletingCustomer(false);
+    }
+  };
 
   const handleCopy = (text: string, id: string) => {
     navigator.clipboard.writeText(text);
@@ -67,50 +92,61 @@ export default function AdminCustomersClient() {
   useEffect(() => {
     if (!user || !isAdminEmail(user.email)) return;
 
-    let resolved = 0;
-    const trySetLoaded = () => {
-      resolved++;
-      if (resolved >= 3) setLoading(false);
+    let cancelled = false;
+    const unsubs: (() => void)[] = [];
+
+    const loadAdminCollection = async (
+      colName: string,
+      onData: (rows: any[]) => void,
+      fallbackQuery: any
+    ) => {
+      try {
+        const docs = await adminGetCollection<any>(colName);
+        if (!cancelled && Array.isArray(docs)) {
+          if (colName === 'orders') {
+            docs.sort((a, b) => getTimestampMillis(b.createdAt) - getTimestampMillis(a.createdAt));
+          }
+          onData(docs);
+          return;
+        }
+      } catch (err) {
+        console.warn(`AdminCustomers ${colName} adminGetCollection fallback:`, err);
+      }
+
+      if (cancelled) return;
+      const unsub = onSnapshot(
+        fallbackQuery,
+        (snap: any) => {
+          if (!cancelled) {
+            onData(snap.docs.map((d: any) => ({ id: d.id, ...d.data() })));
+          }
+        },
+        (err: any) => {
+          console.warn(`AdminCustomers ${colName} snapshot handled:`, err.message);
+        }
+      );
+      unsubs.push(unsub);
     };
 
-    const unsub1 = onSnapshot(
-      collection(db, 'users'),
-      (snap) => {
-        setUsers(snap.docs.map((d) => ({ id: d.id, ...d.data() })));
-        trySetLoaded();
-      },
-      (err) => {
-        console.warn('AdminCustomers users snapshot handled:', err.message);
-        trySetLoaded();
-      }
-    );
-    const q = query(collection(db, 'orders'), orderBy('createdAt', 'desc'));
-    const unsub2 = onSnapshot(
-      q,
-      (snap) => {
-        setOrders(snap.docs.map((d) => ({ id: d.id, ...d.data() })));
-        trySetLoaded();
-      },
-      (err) => {
-        console.warn('AdminCustomers orders snapshot handled:', err.message);
-        trySetLoaded();
-      }
-    );
-    const unsub3 = onSnapshot(
-      collection(db, 'wallet_transactions'),
-      (snap) => {
-        setTransactions(snap.docs.map((d) => ({ id: d.id, ...d.data() })));
-        trySetLoaded();
-      },
-      (err) => {
-        console.warn('AdminCustomers wallet transactions snapshot handled:', err.message);
-        trySetLoaded();
-      }
-    );
+    Promise.all([
+      loadAdminCollection('users', setUsers, collection(db, 'users')),
+      loadAdminCollection(
+        'orders',
+        setOrders,
+        query(collection(db, 'orders'), orderBy('createdAt', 'desc'))
+      ),
+      loadAdminCollection(
+        'wallet_transactions',
+        setTransactions,
+        collection(db, 'wallet_transactions')
+      ),
+    ]).finally(() => {
+      if (!cancelled) setLoading(false);
+    });
+
     return () => {
-      unsub1();
-      unsub2();
-      unsub3();
+      cancelled = true;
+      unsubs.forEach((u) => u());
     };
   }, [user]);
 
@@ -464,28 +500,25 @@ export default function AdminCustomersClient() {
           <button
             type="button"
             onClick={() => setStatusFilter('all')}
-            className={`px-3 py-1.5 rounded-lg transition-all cursor-pointer whitespace-nowrap ${
-              statusFilter === 'all'
-                ? 'bg-white text-slate-900 shadow-xs font-bold'
-                : 'text-slate-600 hover:text-slate-900'
-            }`}
+            className={`px-3 py-1.5 rounded-lg transition-all cursor-pointer whitespace-nowrap ${statusFilter === 'all'
+              ? 'bg-white text-slate-900 shadow-xs font-bold'
+              : 'text-slate-600 hover:text-slate-900'
+              }`}
           >
             All Customers ({totalCustomers})
           </button>
           <button
             type="button"
             onClick={() => setStatusFilter('active')}
-            className={`px-3 py-1.5 rounded-lg transition-all flex items-center gap-1.5 cursor-pointer whitespace-nowrap ${
-              statusFilter === 'active'
-                ? 'bg-emerald-700 text-white shadow-xs font-bold'
-                : 'text-slate-600 hover:text-emerald-800'
-            }`}
+            className={`px-3 py-1.5 rounded-lg transition-all flex items-center gap-1.5 cursor-pointer whitespace-nowrap ${statusFilter === 'active'
+              ? 'bg-emerald-700 text-white shadow-xs font-bold'
+              : 'text-slate-600 hover:text-emerald-800'
+              }`}
           >
             <span>Active Subscribers</span>
             <span
-              className={`px-1.5 py-0.5 rounded-full text-[10px] font-extrabold ${
-                statusFilter === 'active' ? 'bg-white/20 text-white' : 'bg-emerald-100 text-emerald-800'
-              }`}
+              className={`px-1.5 py-0.5 rounded-full text-[10px] font-extrabold ${statusFilter === 'active' ? 'bg-white/20 text-white' : 'bg-emerald-100 text-emerald-800'
+                }`}
             >
               {activeSubscribers}
             </span>
@@ -493,17 +526,15 @@ export default function AdminCustomersClient() {
           <button
             type="button"
             onClick={() => setStatusFilter('cancelled')}
-            className={`px-3 py-1.5 rounded-lg transition-all flex items-center gap-1.5 cursor-pointer whitespace-nowrap ${
-              statusFilter === 'cancelled'
-                ? 'bg-rose-700 text-white shadow-xs font-bold'
-                : 'text-slate-600 hover:text-rose-800'
-            }`}
+            className={`px-3 py-1.5 rounded-lg transition-all flex items-center gap-1.5 cursor-pointer whitespace-nowrap ${statusFilter === 'cancelled'
+              ? 'bg-rose-700 text-white shadow-xs font-bold'
+              : 'text-slate-600 hover:text-rose-800'
+              }`}
           >
             <span>Cancelled Plans</span>
             <span
-              className={`px-1.5 py-0.5 rounded-full text-[10px] font-extrabold ${
-                statusFilter === 'cancelled' ? 'bg-white/20 text-white' : 'bg-rose-100 text-rose-800'
-              }`}
+              className={`px-1.5 py-0.5 rounded-full text-[10px] font-extrabold ${statusFilter === 'cancelled' ? 'bg-white/20 text-white' : 'bg-rose-100 text-rose-800'
+                }`}
             >
               {cancelledSubscribers}
             </span>
@@ -511,17 +542,15 @@ export default function AdminCustomersClient() {
           <button
             type="button"
             onClick={() => setStatusFilter('onetime')}
-            className={`px-3 py-1.5 rounded-lg transition-all flex items-center gap-1.5 cursor-pointer whitespace-nowrap ${
-              statusFilter === 'onetime'
-                ? 'bg-amber-700 text-white shadow-xs font-bold'
-                : 'text-slate-600 hover:text-amber-800'
-            }`}
+            className={`px-3 py-1.5 rounded-lg transition-all flex items-center gap-1.5 cursor-pointer whitespace-nowrap ${statusFilter === 'onetime'
+              ? 'bg-amber-700 text-white shadow-xs font-bold'
+              : 'text-slate-600 hover:text-amber-800'
+              }`}
           >
             <span>One-Time Buyers</span>
             <span
-              className={`px-1.5 py-0.5 rounded-full text-[10px] font-extrabold ${
-                statusFilter === 'onetime' ? 'bg-white/20 text-white' : 'bg-amber-100 text-amber-800'
-              }`}
+              className={`px-1.5 py-0.5 rounded-full text-[10px] font-extrabold ${statusFilter === 'onetime' ? 'bg-white/20 text-white' : 'bg-amber-100 text-amber-800'
+                }`}
             >
               {oneTimeCustomers}
             </span>
@@ -529,17 +558,15 @@ export default function AdminCustomersClient() {
           <button
             type="button"
             onClick={() => setStatusFilter('unpaid')}
-            className={`px-3 py-1.5 rounded-lg transition-all flex items-center gap-1.5 cursor-pointer whitespace-nowrap ${
-              statusFilter === 'unpaid'
-                ? 'bg-amber-600 text-white shadow-xs font-bold'
-                : 'text-slate-600 hover:text-amber-800'
-            }`}
+            className={`px-3 py-1.5 rounded-lg transition-all flex items-center gap-1.5 cursor-pointer whitespace-nowrap ${statusFilter === 'unpaid'
+              ? 'bg-amber-600 text-white shadow-xs font-bold'
+              : 'text-slate-600 hover:text-amber-800'
+              }`}
           >
             <span>Unpaid Checkouts</span>
             <span
-              className={`px-1.5 py-0.5 rounded-full text-[10px] font-extrabold ${
-                statusFilter === 'unpaid' ? 'bg-white/20 text-white' : 'bg-amber-100 text-amber-800'
-              }`}
+              className={`px-1.5 py-0.5 rounded-full text-[10px] font-extrabold ${statusFilter === 'unpaid' ? 'bg-white/20 text-white' : 'bg-amber-100 text-amber-800'
+                }`}
             >
               {unpaidOnlyCustomers}
             </span>
@@ -547,17 +574,15 @@ export default function AdminCustomersClient() {
           <button
             type="button"
             onClick={() => setStatusFilter('registered')}
-            className={`px-3 py-1.5 rounded-lg transition-all flex items-center gap-1.5 cursor-pointer whitespace-nowrap ${
-              statusFilter === 'registered'
-                ? 'bg-blue-700 text-white shadow-xs font-bold'
-                : 'text-slate-600 hover:text-blue-800'
-            }`}
+            className={`px-3 py-1.5 rounded-lg transition-all flex items-center gap-1.5 cursor-pointer whitespace-nowrap ${statusFilter === 'registered'
+              ? 'bg-blue-700 text-white shadow-xs font-bold'
+              : 'text-slate-600 hover:text-blue-800'
+              }`}
           >
             <span>Registered (No Orders)</span>
             <span
-              className={`px-1.5 py-0.5 rounded-full text-[10px] font-extrabold ${
-                statusFilter === 'registered' ? 'bg-white/20 text-white' : 'bg-blue-100 text-blue-800'
-              }`}
+              className={`px-1.5 py-0.5 rounded-full text-[10px] font-extrabold ${statusFilter === 'registered' ? 'bg-white/20 text-white' : 'bg-blue-100 text-blue-800'
+                }`}
             >
               {registeredOnlyUsers}
             </span>
@@ -616,19 +641,25 @@ export default function AdminCustomersClient() {
             return (
               <div
                 key={u.id}
-                className={`bg-white rounded-2xl border transition-all duration-200 overflow-hidden ${
-                  isExpanded
-                    ? 'border-primary shadow-md ring-1 ring-primary/20'
-                    : 'border-slate-200/80 hover:border-slate-300 hover:shadow-xs'
-                }`}
+                className={`bg-white rounded-2xl border transition-all duration-200 overflow-hidden ${isExpanded
+                  ? 'border-primary shadow-md ring-1 ring-primary/20'
+                  : 'border-slate-200/80 hover:border-slate-300 hover:shadow-xs'
+                  }`}
               >
                 {/* Customer Row Clickable Header */}
-                <button
-                  type="button"
+                <div
+                  role="button"
+                  tabIndex={0}
                   onClick={() => setExpandedId(isExpanded ? null : u.id)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      setExpandedId(isExpanded ? null : u.id);
+                    }
+                  }}
                   className="w-full text-left p-4 sm:p-5 lg:px-6 lg:py-4.5 focus:outline-none transition-colors hover:bg-slate-50/50 cursor-pointer"
                 >
-                  <div className="grid grid-cols-1 lg:grid-cols-[minmax(280px,2fr)_180px_120px_110px_110px_44px] items-center gap-4">
+                  <div className="grid grid-cols-1 lg:grid-cols-[minmax(280px,2fr)_180px_120px_110px_110px_84px] items-center gap-4">
                     {/* 1. Customer Column */}
                     <div className="flex items-center gap-3.5 min-w-0">
                       <div className="relative shrink-0">
@@ -737,19 +768,31 @@ export default function AdminCustomersClient() {
                     </div>
 
                     {/* 6. Expand Action / Chevron Column */}
-                    <div className="flex items-center justify-center">
+                    <div className="flex items-center justify-end gap-2">
+                      {isSuperAdmin && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setDeletingCustomer(u);
+                          }}
+                          className="w-8 h-8 rounded-lg flex items-center justify-center text-red-600 bg-red-50 hover:bg-red-600 hover:text-white border border-red-200 transition-colors cursor-pointer"
+                          title="Delete Customer"
+                        >
+                          <Trash2 size={14} />
+                        </button>
+                      )}
                       <div
-                        className={`w-8 h-8 rounded-lg flex items-center justify-center transition-all ${
-                          isExpanded
-                            ? 'bg-primary/10 text-primary ring-1 ring-primary/30'
-                            : 'bg-slate-100 text-slate-400 hover:text-slate-700 hover:bg-slate-200/80'
-                        }`}
+                        className={`w-8 h-8 rounded-lg flex items-center justify-center transition-all ${isExpanded
+                          ? 'bg-primary/10 text-primary ring-1 ring-primary/30'
+                          : 'bg-slate-100 text-slate-400 hover:text-slate-700 hover:bg-slate-200/80'
+                          }`}
                       >
                         {isExpanded ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
                       </div>
                     </div>
                   </div>
-                </button>
+                </div>
 
                 {/* Expanded Details Drawer */}
                 {isExpanded && (
@@ -764,27 +807,26 @@ export default function AdminCustomersClient() {
                             <span>Subscription Details</span>
                           </p>
                           <span
-                            className={`text-[10px] font-extrabold px-2 py-0.5 rounded-md ${
-                              u.subscriptionStatus === 'active'
-                                ? 'bg-emerald-100 text-emerald-800'
-                                : u.subscriptionStatus === 'cancelled'
+                            className={`text-[10px] font-extrabold px-2 py-0.5 rounded-md ${u.subscriptionStatus === 'active'
+                              ? 'bg-emerald-100 text-emerald-800'
+                              : u.subscriptionStatus === 'cancelled'
                                 ? 'bg-rose-100 text-rose-800'
                                 : u.subscriptionStatus === 'unpaid'
-                                ? 'bg-amber-100 text-amber-800'
-                                : u.orderCount === 0
-                                ? 'bg-blue-100 text-blue-800'
-                                : 'bg-slate-100 text-slate-700'
-                            }`}
+                                  ? 'bg-amber-100 text-amber-800'
+                                  : u.orderCount === 0
+                                    ? 'bg-blue-100 text-blue-800'
+                                    : 'bg-slate-100 text-slate-700'
+                              }`}
                           >
                             {u.subscriptionStatus === 'active'
                               ? 'Active Plan'
                               : u.subscriptionStatus === 'cancelled'
-                              ? 'Cancelled Plan'
-                              : u.subscriptionStatus === 'unpaid'
-                              ? 'Unpaid / Abandoned'
-                              : u.orderCount === 0
-                              ? 'No Orders Placed Yet'
-                              : 'One-Time / No Plan'}
+                                ? 'Cancelled Plan'
+                                : u.subscriptionStatus === 'unpaid'
+                                  ? 'Unpaid / Abandoned'
+                                  : u.orderCount === 0
+                                    ? 'No Orders Placed Yet'
+                                    : 'One-Time / No Plan'}
                           </span>
                         </div>
                         <div className="space-y-2.5 text-xs">
@@ -987,13 +1029,11 @@ export default function AdminCustomersClient() {
                                       {o.id}
                                     </td>
                                     <td className="px-4 py-3 text-slate-500 whitespace-nowrap">
-                                      {o.createdAt?.toDate
-                                        ? o.createdAt.toDate().toLocaleDateString('en-GB', {
-                                            day: '2-digit',
-                                            month: 'short',
-                                            year: 'numeric',
-                                          })
-                                        : '—'}
+                                      {parseFirestoreDate(o.createdAt)?.toLocaleDateString('en-GB', {
+                                        day: '2-digit',
+                                        month: 'short',
+                                        year: 'numeric',
+                                      }) || '—'}
                                     </td>
                                     <td className="px-4 py-3 whitespace-nowrap">
                                       {isRenewal ? (
@@ -1031,17 +1071,16 @@ export default function AdminCustomersClient() {
                                     </td>
                                     <td className="px-4 py-3 whitespace-nowrap">
                                       <span
-                                        className={`text-[10px] font-extrabold px-2 py-0.5 rounded ${
-                                          o.status === 'Delivered'
-                                            ? 'bg-emerald-100 text-emerald-800'
-                                            : o.status === 'Cancelled' || o.status === 'Payment Failed'
+                                        className={`text-[10px] font-extrabold px-2 py-0.5 rounded ${o.status === 'Delivered'
+                                          ? 'bg-emerald-100 text-emerald-800'
+                                          : o.status === 'Cancelled' || o.status === 'Payment Failed'
                                             ? 'bg-rose-100 text-rose-700'
                                             : o.status === 'Pending Payment'
-                                            ? 'bg-amber-100 text-amber-800'
-                                            : o.status === 'Confirmed'
-                                            ? 'bg-purple-100 text-purple-800'
-                                            : 'bg-blue-100 text-blue-800'
-                                        }`}
+                                              ? 'bg-amber-100 text-amber-800'
+                                              : o.status === 'Confirmed'
+                                                ? 'bg-purple-100 text-purple-800'
+                                                : 'bg-blue-100 text-blue-800'
+                                          }`}
                                       >
                                         {o.status || 'Order Received'}
                                       </span>
@@ -1064,6 +1103,13 @@ export default function AdminCustomersClient() {
           })}
         </div>
       )}
+      <SuperAdminDeleteModal
+        isOpen={Boolean(deletingCustomer)}
+        itemLabel={deletingCustomer ? deletingCustomer.name || deletingCustomer.email || deletingCustomer.id : undefined}
+        isDeleting={isDeletingCustomer}
+        onCancel={() => setDeletingCustomer(null)}
+        onConfirm={handleConfirmDeleteCustomer}
+      />
     </div>
   );
 }

@@ -15,17 +15,19 @@ import {
   ArrowLeft,
   CheckCircle,
   GraduationCap,
+  Calendar,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { useAuth } from '@/context/AuthContext';
 import { ref, uploadBytes, getDownloadURL } from 'firebase/storage';
-import { db, storage } from '@/lib/firebase';
-import { doc, updateDoc } from 'firebase/firestore';
+import { auth, db, storage } from '@/lib/firebase';
+import { doc, setDoc } from 'firebase/firestore';
 
 type LoginForm = { email: string; password: string; remember: boolean };
 type SignupForm = {
   name: string;
   phone: string;
+  dob: string;
   email: string;
   password: string;
   confirmPassword: string;
@@ -33,6 +35,9 @@ type SignupForm = {
   referredBy?: string;
   isStudent: boolean;
 };
+
+const EMAIL_REGEX = /^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$/;
+const STRONG_PASSWORD_REGEX = /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[^A-Za-z0-9]).{8,}$/;
 
 export default function AuthClient() {
   const searchParams = useSearchParams();
@@ -60,8 +65,8 @@ export default function AuthClient() {
 
   const handleResetPassword = async (e: React.FormEvent) => {
     e.preventDefault();
-    const targetEmail = resetEmail.trim();
-    if (!targetEmail || !targetEmail.includes('@')) {
+    const targetEmail = resetEmail.trim().toLowerCase();
+    if (!EMAIL_REGEX.test(targetEmail)) {
       setResetError('Please enter a valid email address.');
       return;
     }
@@ -88,12 +93,15 @@ export default function AuthClient() {
   };
 
   const loginForm = useForm<LoginForm>({
+    mode: 'onChange',
     defaultValues: { email: '', password: '', remember: false },
   });
   const signupForm = useForm<SignupForm>({
+    mode: 'onChange',
     defaultValues: {
       name: '',
       phone: '',
+      dob: '',
       email: '',
       password: '',
       confirmPassword: '',
@@ -103,11 +111,18 @@ export default function AuthClient() {
     },
   });
 
+  const maxDobDate = (() => {
+    const d = new Date();
+    d.setFullYear(d.getFullYear() - 16);
+    return d.toISOString().split('T')[0];
+  })();
+
   const handleLoginSubmit = async (data: LoginForm) => {
     setIsLoading(true);
     loginForm.clearErrors('root');
     try {
       await login(data.email, data.password);
+      loginForm.reset();
       toast.success('Welcome back to DoMeal!', {
         duration: 1500,
       });
@@ -134,42 +149,98 @@ export default function AuthClient() {
     }
   };
 
+  const getSignupErrorMessage = (error: unknown) => {
+    const code = (error as { code?: string })?.code || '';
+    if (code === 'auth/email-already-in-use') {
+      return 'An account with this email already exists. Please sign in instead.';
+    }
+    if (code === 'auth/weak-password') {
+      return 'Password is too weak. Please use at least 8 characters.';
+    }
+    if (code === 'auth/invalid-email') {
+      return 'Please enter a valid email address.';
+    }
+    return (error as Error)?.message || 'Something went wrong. Please try again.';
+  };
+
+  const checkAvailability = async (params: {
+    email?: string;
+    phone?: string;
+    studentEmail?: string;
+  }): Promise<{ available: boolean; field?: 'email' | 'phone' | 'studentEmail'; message?: string }> => {
+    try {
+      const res = await fetch('/api/auth/check-availability', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(params),
+      });
+      const json = await res.json();
+      return json;
+    } catch {
+      return { available: true };
+    }
+  };
+
   const handleSignupSubmit = async (data: SignupForm) => {
     if (data.password !== data.confirmPassword) {
       signupForm.setError('confirmPassword', { message: 'Passwords do not match' });
       return;
     }
+    setIsLoading(true);
+    signupForm.clearErrors('root');
+
+    const cleanPhone = data.phone.replace(/\s+/g, '');
+    const formattedPhone = cleanPhone.startsWith('+44')
+      ? cleanPhone
+      : cleanPhone.startsWith('0')
+        ? `+44${cleanPhone.substring(1)}`
+        : `+44${cleanPhone}`;
+
+    const availability = await checkAvailability({
+      email: data.email.trim().toLowerCase(),
+      phone: formattedPhone,
+    });
+
+    if (!availability.available) {
+      setIsLoading(false);
+      if (availability.field === 'email') {
+        signupForm.setError('email', {
+          message: availability.message || 'An account with this email already exists.',
+        });
+      } else if (availability.field === 'phone') {
+        signupForm.setError('phone', {
+          message: availability.message || 'This mobile number is already registered.',
+        });
+      } else {
+        signupForm.setError('root', {
+          message: availability.message || 'Account already exists.',
+        });
+      }
+      return;
+    }
+
     if (data.isStudent && signupStep === 'details') {
+      setIsLoading(false);
       setSignupStep('student_verification');
       return;
     }
-    setIsLoading(true);
-    signupForm.clearErrors('root');
+
     try {
-      const formattedPhone = data.phone.startsWith('+44')
-        ? data.phone
-        : data.phone.startsWith('0')
-          ? `+44${data.phone.substring(1)}`
-          : `+44${data.phone}`;
-      await signup(data.email, data.password, data.name, formattedPhone, data.referredBy);
+      await signup(
+        data.email.trim().toLowerCase(),
+        data.password,
+        data.name.trim(),
+        formattedPhone,
+        data.referredBy?.trim(),
+        data.dob
+      );
+      signupForm.reset();
       toast.success('Account created successfully!', {
         duration: 1500,
       });
       router.push(redirectUrl);
     } catch (error: unknown) {
-      const code = (error as { code?: string })?.code || '';
-      if (code === 'auth/email-already-in-use') {
-        signupForm.setError('root', {
-          message: 'An account with this email already exists. Please sign in instead.',
-        });
-      } else if (code === 'auth/weak-password') {
-        signupForm.setError('root', {
-          message: 'Password is too weak. Please use at least 8 characters.',
-        });
-      } else {
-        const errorMsg = (error as Error).message || 'Something went wrong. Please try again.';
-        signupForm.setError('root', { message: errorMsg });
-      }
+      signupForm.setError('root', { message: getSignupErrorMessage(error) });
     } finally {
       setIsLoading(false);
     }
@@ -177,8 +248,9 @@ export default function AuthClient() {
 
   const handleStudentVerificationSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!studentEmail) {
-      toast.error('Please enter your school/college official email ID.');
+    const cleanStudentEmail = studentEmail.trim().toLowerCase();
+    if (!cleanStudentEmail || !EMAIL_REGEX.test(cleanStudentEmail)) {
+      toast.error('Please enter a valid school/college official email ID.');
       return;
     }
     if (!studentIdCard) {
@@ -188,42 +260,70 @@ export default function AuthClient() {
 
     setIsLoading(true);
     try {
-      const data = signupForm.getValues();
-      const formattedPhone = data.phone.startsWith('+44')
-        ? data.phone
-        : data.phone.startsWith('0')
-          ? `+44${data.phone.substring(1)}`
-          : `+44${data.phone}`;
+      const studentAvail = await checkAvailability({ studentEmail: cleanStudentEmail });
+      if (!studentAvail.available) {
+        toast.error(
+          studentAvail.message || 'This university email is already registered for a student discount.'
+        );
+        setStudentEmail('');
+        setStudentIdCard(null);
+        setStudentIdCardPreview(null);
+        setIsLoading(false);
+        return;
+      }
 
-      // 1. Create User
-      const credential = await signup(
-        data.email,
-        data.password,
-        data.name,
-        formattedPhone,
-        data.referredBy
-      );
-      const uid = credential.user.uid;
+      const data = signupForm.getValues();
+      const cleanPhone = data.phone.replace(/\s+/g, '');
+      const formattedPhone = cleanPhone.startsWith('+44')
+        ? cleanPhone
+        : cleanPhone.startsWith('0')
+          ? `+44${cleanPhone.substring(1)}`
+          : `+44${cleanPhone}`;
+
+      // 1. Create User (or reuse if already created in this session)
+      const normalizedEmail = data.email.trim().toLowerCase();
+      let uid =
+        auth.currentUser?.email?.toLowerCase() === normalizedEmail
+          ? auth.currentUser.uid
+          : '';
+
+      if (!uid) {
+        const credential = await signup(
+          normalizedEmail,
+          data.password,
+          data.name.trim(),
+          formattedPhone,
+          data.referredBy?.trim(),
+          data.dob
+        );
+        uid = credential.user.uid;
+      }
 
       // 2. Upload ID Card Image
       const fileRef = ref(storage, `students/${uid}_id_card_${Date.now()}`);
       await uploadBytes(fileRef, studentIdCard);
       const downloadURL = await getDownloadURL(fileRef);
 
-      // 3. Update User Document
-      await updateDoc(doc(db, 'users', uid), {
-        isStudent: true,
-        studentStatus: 'Pending',
-        studentOfficialEmail: studentEmail,
-        studentIdCardUrl: downloadURL,
-      });
+      // 3. Update User Document (merge so it succeeds even if doc didn't exist yet)
+      await setDoc(
+        doc(db, 'users', uid),
+        {
+          isStudent: true,
+          studentStatus: 'Pending',
+          studentOfficialEmail: cleanStudentEmail,
+          studentIdCardUrl: downloadURL,
+        },
+        { merge: true }
+      );
 
       toast.success('Registration complete! Student verification submitted.');
+      signupForm.reset();
+      setStudentEmail('');
+      setStudentIdCard(null);
+      setStudentIdCardPreview(null);
       setSignupStep('pending_status');
-    } catch (error: any) {
-      console.error(error);
-      const errorMsg = error.message || 'Something went wrong. Please try again.';
-      toast.error(errorMsg);
+    } catch (error: unknown) {
+      toast.error(getSignupErrorMessage(error));
     } finally {
       setIsLoading(false);
     }
@@ -233,18 +333,29 @@ export default function AuthClient() {
     setIsLoading(true);
     try {
       const data = signupForm.getValues();
-      const formattedPhone = data.phone.startsWith('+44')
-        ? data.phone
-        : data.phone.startsWith('0')
-          ? `+44${data.phone.substring(1)}`
-          : `+44${data.phone}`;
+      const cleanPhone = data.phone.replace(/\s+/g, '');
+      const formattedPhone = cleanPhone.startsWith('+44')
+        ? cleanPhone
+        : cleanPhone.startsWith('0')
+          ? `+44${cleanPhone.substring(1)}`
+          : `+44${cleanPhone}`;
 
-      await signup(data.email, data.password, data.name, formattedPhone, data.referredBy);
+      await signup(
+        data.email.trim().toLowerCase(),
+        data.password,
+        data.name.trim(),
+        formattedPhone,
+        data.referredBy?.trim(),
+        data.dob
+      );
+      signupForm.reset();
+      setStudentEmail('');
+      setStudentIdCard(null);
+      setStudentIdCardPreview(null);
       toast.success('Account created successfully!');
       router.push(redirectUrl);
-    } catch (error: any) {
-      console.error(error);
-      toast.error(error.message || 'Signup failed');
+    } catch (error: unknown) {
+      toast.error(getSignupErrorMessage(error));
     } finally {
       setIsLoading(false);
     }
@@ -400,7 +511,7 @@ export default function AuthClient() {
                         type="email"
                         required
                         value={resetEmail}
-                        onChange={(e) => setResetEmail(e.target.value)}
+                        onChange={(e) => setResetEmail(e.target.value.replace(/\s+/g, ''))}
                         placeholder="you@example.com"
                         className="w-full pl-9 pr-4 py-2.5 border border-border rounded-xl text-sm bg-white focus:outline-none focus:ring-2 focus:ring-primary/30 focus:border-primary transition-colors"
                       />
@@ -480,7 +591,13 @@ export default function AuthClient() {
                       <input
                         {...loginForm.register('email', {
                           required: 'Email is required',
-                          pattern: { value: /^\S+@\S+$/i, message: 'Invalid email address' },
+                          pattern: {
+                            value: EMAIL_REGEX,
+                            message: 'Please enter a valid email address',
+                          },
+                          onChange: (e) => {
+                            e.target.value = e.target.value.replace(/\s+/g, '');
+                          },
                         })}
                         type="email"
                         placeholder="you@example.com"
@@ -590,7 +707,18 @@ export default function AuthClient() {
                         className="absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground"
                       />
                       <input
-                        {...signupForm.register('name', { required: 'Full name is required' })}
+                        {...signupForm.register('name', {
+                          required: 'Full name is required',
+                          minLength: { value: 2, message: 'Full name must be at least 2 characters' },
+                          maxLength: { value: 60, message: 'Full name must be under 60 characters' },
+                          pattern: {
+                            value: /^[A-Za-z][A-Za-z\s'.-]{1,59}$/,
+                            message: 'Enter a valid full name (letters only)',
+                          },
+                          onChange: (e) => {
+                            e.target.value = e.target.value.replace(/[0-9]/g, '');
+                          },
+                        })}
                         type="text"
                         placeholder="Priya Raghunathan"
                         className="w-full pl-9 pr-4 py-2.5 border border-border rounded-xl text-sm bg-white focus:outline-none focus:ring-2 focus:ring-primary/30 focus:border-primary transition-colors"
@@ -616,11 +744,15 @@ export default function AuthClient() {
                         {...signupForm.register('phone', {
                           required: 'Mobile number is required',
                           pattern: {
-                            value: /^(0?7\d{9}|7\d{9})$/,
+                            value: /^(0?7\d{9})$/,
                             message: 'Enter a valid UK mobile number (e.g. 7448055754)',
+                          },
+                          onChange: (e) => {
+                            e.target.value = e.target.value.replace(/[^\d]/g, '').slice(0, 11);
                           },
                         })}
                         type="tel"
+                        inputMode="numeric"
                         placeholder="7448055754"
                         className="w-full pl-16 pr-4 py-2.5 border border-border rounded-xl text-sm bg-white focus:outline-none focus:ring-2 focus:ring-primary/30 focus:border-primary transition-colors relative"
                       />
@@ -628,6 +760,44 @@ export default function AuthClient() {
                     {signupForm.formState.errors.phone && (
                       <p className="text-red-500 text-xs mt-1">
                         {signupForm.formState.errors.phone.message}
+                      </p>
+                    )}
+                  </div>
+
+                  <div>
+                    <label className="block text-sm font-600 text-foreground mb-1.5">
+                      Date of Birth
+                    </label>
+                    <div className="relative">
+                      <Calendar
+                        size={16}
+                        className="absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground"
+                      />
+                      <input
+                        {...signupForm.register('dob', {
+                          required: 'Date of birth is required',
+                          validate: (val) => {
+                            if (!val) return 'Date of birth is required';
+                            const dobDate = new Date(val);
+                            if (Number.isNaN(dobDate.getTime())) return 'Enter a valid date of birth';
+                            const todayDate = new Date();
+                            if (dobDate > todayDate) return 'Date of birth cannot be in the future';
+                            const minAgeDate = new Date();
+                            minAgeDate.setFullYear(minAgeDate.getFullYear() - 16);
+                            if (dobDate > minAgeDate) return 'You must be at least 16 years old';
+                            if (dobDate.getFullYear() < 1920) return 'Enter a valid date of birth';
+                            return true;
+                          },
+                        })}
+                        type="date"
+                        min="1920-01-01"
+                        max={maxDobDate}
+                        className="w-full pl-9 pr-4 py-2.5 border border-border rounded-xl text-sm bg-white focus:outline-none focus:ring-2 focus:ring-primary/30 focus:border-primary transition-colors"
+                      />
+                    </div>
+                    {signupForm.formState.errors.dob && (
+                      <p className="text-red-500 text-xs mt-1">
+                        {signupForm.formState.errors.dob.message}
                       </p>
                     )}
                   </div>
@@ -644,7 +814,13 @@ export default function AuthClient() {
                       <input
                         {...signupForm.register('email', {
                           required: 'Email is required',
-                          pattern: { value: /^\S+@\S+$/i, message: 'Invalid email' },
+                          pattern: {
+                            value: EMAIL_REGEX,
+                            message: 'Please enter a valid email address',
+                          },
+                          onChange: (e) => {
+                            e.target.value = e.target.value.replace(/\s+/g, '');
+                          },
                         })}
                         type="email"
                         placeholder="you@example.com"
@@ -670,10 +846,14 @@ export default function AuthClient() {
                       <input
                         {...signupForm.register('password', {
                           required: 'Password is required',
-                          minLength: { value: 8, message: 'Min 8 characters' },
+                          pattern: {
+                            value: STRONG_PASSWORD_REGEX,
+                            message:
+                              'Min 8 chars with uppercase, lowercase, number, and special character',
+                          },
                         })}
                         type={showPass ? 'text' : 'password'}
-                        placeholder="Min 8 characters"
+                        placeholder="Min 8 chars (A-z, 0-9, symbol)"
                         className="w-full pl-9 pr-10 py-2.5 border border-border rounded-xl text-sm bg-white focus:outline-none focus:ring-2 focus:ring-primary/30 focus:border-primary transition-colors"
                       />
                       <button
@@ -703,6 +883,8 @@ export default function AuthClient() {
                       <input
                         {...signupForm.register('confirmPassword', {
                           required: 'Please confirm password',
+                          validate: (val) =>
+                            val === signupForm.getValues('password') || 'Passwords do not match',
                         })}
                         type={showConfirmPass ? 'text' : 'password'}
                         placeholder="Repeat your password"
@@ -818,7 +1000,7 @@ export default function AuthClient() {
                           type="email"
                           required
                           value={studentEmail}
-                          onChange={(e) => setStudentEmail(e.target.value)}
+                          onChange={(e) => setStudentEmail(e.target.value.replace(/\s+/g, ''))}
                           placeholder="your.name@university.ac.uk"
                           className="w-full pl-9 pr-4 py-2.5 border border-border rounded-xl text-sm bg-white focus:outline-none focus:ring-2 focus:ring-primary/30 focus:border-primary transition-colors"
                         />
@@ -833,15 +1015,21 @@ export default function AuthClient() {
                         <input
                           type="file"
                           accept="image/*"
-                          required
+                          required={!studentIdCard}
+                          onClick={(e) => {
+                            e.currentTarget.value = '';
+                          }}
                           onChange={(e) => {
                             if (e.target.files && e.target.files[0]) {
                               const file = e.target.files[0];
+                              if (studentIdCardPreview) {
+                                URL.revokeObjectURL(studentIdCardPreview);
+                              }
                               setStudentIdCard(file);
                               setStudentIdCardPreview(URL.createObjectURL(file));
                             }
                           }}
-                          className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
+                          className="absolute inset-0 z-10 w-full h-full opacity-0 cursor-pointer"
                         />
                         {studentIdCardPreview ? (
                           <div className="relative w-full aspect-[4/3] rounded-lg overflow-hidden border border-border">

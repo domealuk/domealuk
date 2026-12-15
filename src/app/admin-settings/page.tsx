@@ -25,6 +25,7 @@ import { doc, getDoc } from 'firebase/firestore';
 import { ref, uploadBytes, getDownloadURL } from 'firebase/storage';
 import { db, storage } from '@/lib/firebase';
 import { adminSetDoc, adminDeleteDoc } from '@/lib/adminFirestore';
+import SuperAdminDeleteModal from '@/components/admin/SuperAdminDeleteModal';
 import Image from 'next/image';
 import { useAuth } from '@/context/AuthContext';
 import { toast } from 'sonner';
@@ -582,10 +583,56 @@ export default function AdminSettingsPage() {
     }));
   };
 
+  const [pendingDelete, setPendingDelete] = useState<{
+    field: 'adminEmails' | 'heatData' | 'heroPoints' | 'testimonialsList' | 'faqsList';
+    index: number;
+    label: string;
+  } | null>(null);
+  const [isDeletingItem, setIsDeletingItem] = useState(false);
+
+  const handleConfirmDelete = async () => {
+    if (!pendingDelete) return;
+    setIsDeletingItem(true);
+    try {
+      const currentArr = Array.isArray((settings as any)[pendingDelete.field])
+        ? [...(settings as any)[pendingDelete.field]]
+        : [];
+      currentArr.splice(pendingDelete.index, 1);
+      const cleanArr = JSON.parse(JSON.stringify(currentArr));
+
+      await adminSetDoc(
+        'settings',
+        'global',
+        { [pendingDelete.field]: cleanArr },
+        { merge: true }
+      );
+      if (pendingDelete.field === 'adminEmails') {
+        await adminSetDoc(
+          'settings',
+          'emailRecipients',
+          { adminEmails: cleanArr },
+          { merge: true }
+        );
+      }
+
+      setSettings((prev) => ({ ...prev, [pendingDelete.field]: currentArr }));
+      toast.success(`Deleted "${pendingDelete.label}" permanently.`);
+      setPendingDelete(null);
+    } catch (err: any) {
+      console.error('Error deleting setting item:', err);
+      toast.error(err?.message || 'Failed to delete item.');
+    } finally {
+      setIsDeletingItem(false);
+    }
+  };
+
   const removeHeatItem = (index: number) => {
-    const newData = [...(settings.heatData || [])];
-    newData.splice(index, 1);
-    setSettings((prev) => ({ ...prev, heatData: newData }));
+    const item = (settings.heatData || [])[index];
+    setPendingDelete({
+      field: 'heatData',
+      index,
+      label: item?.title || `Heat Guide #${index + 1}`,
+    });
   };
 
   const updateHeatItem = (index: number, field: string, value: any) => {
@@ -612,9 +659,12 @@ export default function AdminSettingsPage() {
     }));
   };
   const removeHeroPoint = (idx: number) => {
-    const pts = [...(settings.heroPoints || [])];
-    pts.splice(idx, 1);
-    setSettings((prev) => ({ ...prev, heroPoints: pts }));
+    const pt = (settings.heroPoints || [])[idx];
+    setPendingDelete({
+      field: 'heroPoints',
+      index: idx,
+      label: pt || `Hero Point #${idx + 1}`,
+    });
   };
 
   const handleArrayObjChange = (fieldName: string, idx: number, key: string, val: any) => {
@@ -629,9 +679,13 @@ export default function AdminSettingsPage() {
     }));
   };
   const removeArrayObjItem = (fieldName: string, idx: number) => {
-    const arr = [...((settings as any)[fieldName] || [])];
-    arr.splice(idx, 1);
-    setSettings((prev) => ({ ...prev, [fieldName]: arr }));
+    if (fieldName !== 'testimonialsList' && fieldName !== 'faqsList') return;
+    const item = ((settings as any)[fieldName] || [])[idx];
+    const label =
+      fieldName === 'testimonialsList'
+        ? item?.name || `Testimonial #${idx + 1}`
+        : item?.question || `FAQ #${idx + 1}`;
+    setPendingDelete({ field: fieldName, index: idx, label });
   };
 
   if (loading) {
@@ -796,11 +850,14 @@ export default function AdminSettingsPage() {
                         <span className="text-sm font-medium">Enabled</span>
                       </label>
                       <button
-                        onClick={() => {
-                          const newEmails = [...settings.adminEmails];
-                          newEmails.splice(idx, 1);
-                          setSettings({ ...settings, adminEmails: newEmails });
-                        }}
+                        type="button"
+                        onClick={() =>
+                          setPendingDelete({
+                            field: 'adminEmails',
+                            index: idx,
+                            label: admin.email || `Admin Email #${idx + 1}`,
+                          })
+                        }
                         className="p-3 text-red-500 hover:bg-red-50 rounded-xl transition-colors"
                       >
                         <Trash2 size={20} />
@@ -2788,6 +2845,13 @@ export default function AdminSettingsPage() {
           )}
         </div>
       </div>
+      <SuperAdminDeleteModal
+        isOpen={Boolean(pendingDelete)}
+        itemLabel={pendingDelete?.label}
+        isDeleting={isDeletingItem}
+        onCancel={() => setPendingDelete(null)}
+        onConfirm={handleConfirmDelete}
+      />
     </AdminLayout>
   );
 }
