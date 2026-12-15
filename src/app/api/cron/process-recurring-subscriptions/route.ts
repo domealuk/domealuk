@@ -1,12 +1,13 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/lib/firebase';
 import { dbAdmin } from '@/lib/firebase-admin';
-import { collection, query, where, getDocs, doc, setDoc, updateDoc, serverTimestamp } from 'firebase/firestore';
+import { collection, query, where, getDocs, doc, getDoc, setDoc, updateDoc, serverTimestamp } from 'firebase/firestore';
 import { FieldValue as AdminFieldValue } from 'firebase-admin/firestore';
 import { chargeWorldpayRecurringPayment } from '@/lib/worldpay';
 import { sendPaymentDebitedEmail } from '@/lib/emailService';
 import {
   calculateNextDeliveryDates,
+  computeDynamicRenewalPricing,
   getNextSaturdayMidnight,
   isSubscriptionOrder,
 } from '@/lib/subscriptionScheduler';
@@ -26,6 +27,16 @@ async function handleProcessSubscriptions(req: NextRequest) {
     const targetOrderId = searchParams.get('orderId'); // allows renewing a specific order
 
     const now = new Date();
+
+    // Fetch live global settings for dynamic student discount & toggle
+    let globalSettings: any = {};
+    if (dbAdmin) {
+      const settingsSnap = await dbAdmin.collection('settings').doc('global').get();
+      if (settingsSnap.exists) globalSettings = settingsSnap.data() || {};
+    } else {
+      const settingsSnap = await getDoc(doc(db, 'settings', 'global'));
+      if (settingsSnap.exists()) globalSettings = settingsSnap.data() || {};
+    }
 
     // 1. Fetch active subscription orders
     let activeOrders: any[] = [];
@@ -92,8 +103,33 @@ async function handleProcessSubscriptions(req: NextRequest) {
         continue;
       }
 
-      // 2. Determine renewal pricing & details
-      const renewalAmount = Number(baseOrder.subtotal || baseOrder.total || 0);
+      // 2. Determine renewal pricing & details (applying dynamic Student Discount if approved & toggled ON)
+      let userRecord: any = null;
+      if (baseOrder.userId && baseOrder.userId !== 'guest-user') {
+        try {
+          if (dbAdmin) {
+            const uSnap = await dbAdmin.collection('users').doc(baseOrder.userId).get();
+            if (uSnap.exists) userRecord = uSnap.data();
+          } else {
+            const uSnap = await getDoc(doc(db, 'users', baseOrder.userId));
+            if (uSnap.exists()) userRecord = uSnap.data();
+          }
+        } catch (uErr) {
+          console.warn(`[Recurring Billing] Could not load user ${baseOrder.userId}:`, uErr);
+        }
+      }
+
+      const {
+        baseSubtotal,
+        studentDiscountApplied,
+        studentDiscountPercent,
+        renewalAmount,
+      } = computeDynamicRenewalPricing({
+        baseOrder,
+        globalSettings,
+        userRecord,
+      });
+
       const frequency = baseOrder.subscriptionFrequency || 'Delivery every 1 Week';
       const customerEmail = baseOrder.customerEmail || baseOrder.email || 'customer@domeal.co.uk';
       const newOrderId = `VSL-REC-${Math.floor(10000 + Math.random() * 90000)}`;
@@ -170,11 +206,11 @@ async function handleProcessSubscriptions(req: NextRequest) {
         email: customerEmail,
         items: baseOrder.items || [],
         total: renewalAmount,
-        subtotal: renewalAmount,
+        subtotal: baseSubtotal,
         walletApplied: 0,
         discountApplied: 0,
-        studentDiscountApplied: 0,
-        studentDiscountPercent: 0,
+        studentDiscountApplied,
+        studentDiscountPercent,
         address: baseOrder.address || null,
         deliveryDates: nextDeliveryDates,
         deliverySlot: baseOrder.deliverySlot || 'Standard Delivery',

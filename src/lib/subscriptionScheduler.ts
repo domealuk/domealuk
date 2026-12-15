@@ -88,3 +88,43 @@ export function isSubscriptionOrder(order: any): boolean {
   return hasFrequency && (isActiveStatus || isSubscriptionFlag || hasStripeSub);
 }
 
+/**
+ * Computes dynamic recurring renewal pricing taking into account the live
+ * admin Student Discount percentage and ON/OFF toggle (`settings/global`),
+ * verified against the customer's `users/{userId}.studentStatus`.
+ */
+export function computeDynamicRenewalPricing(params: {
+  baseOrder: any;
+  globalSettings: any;
+  userRecord?: any;
+}): {
+  baseSubtotal: number;
+  studentDiscountApplied: number;
+  studentDiscountPercent: number;
+  renewalAmount: number;
+} {
+  const { baseOrder, globalSettings, userRecord } = params;
+  const baseSubtotal = Number(baseOrder?.subtotal || baseOrder?.total || 0);
+  const studentDiscountEnabled = globalSettings?.studentDiscountEnabled !== false;
+  const dynamicPercent = Math.min(100, Math.max(0, Number(globalSettings?.studentDiscount ?? 30)));
+  const isApprovedStudent = userRecord?.studentStatus === 'Approved';
+
+  if (studentDiscountEnabled && isApprovedStudent && dynamicPercent > 0 && baseSubtotal > 0) {
+    const studentDiscountApplied = Math.round(baseSubtotal * (dynamicPercent / 100) * 100) / 100;
+    const renewalAmount = Math.max(0, Math.round((baseSubtotal - studentDiscountApplied) * 100) / 100);
+    return {
+      baseSubtotal,
+      studentDiscountApplied,
+      studentDiscountPercent: dynamicPercent,
+      renewalAmount,
+    };
+  }
+
+  return {
+    baseSubtotal,
+    studentDiscountApplied: 0,
+    studentDiscountPercent: 0,
+    renewalAmount: Math.round(baseSubtotal * 100) / 100,
+  };
+}
+

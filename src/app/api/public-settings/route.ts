@@ -34,6 +34,9 @@ async function handlePublicSettings() {
       publicSettings.stripePublishableKey =
         publicSettings.stripePublishableKey || process.env.NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY || '';
       publicSettings.deliveryFee = publicSettings.deliveryFee ?? 5;
+      publicSettings.studentDiscount =
+        publicSettings.studentDiscount !== undefined ? Number(publicSettings.studentDiscount) : 30;
+      publicSettings.studentDiscountEnabled = publicSettings.studentDiscountEnabled !== false;
 
       return NextResponse.json(publicSettings);
     }
@@ -46,6 +49,8 @@ async function handlePublicSettings() {
     popupDiscountPercentage: 25,
     popupOrdersCount: 4,
     deliveryFee: 5,
+    studentDiscount: 30,
+    studentDiscountEnabled: true,
     deliveryDays: [1, 4],
     deliverySlots: [
       { id: 'slot-1', label: 'Morning', time: '7:30 AM – 8:30 AM', icon: '🌅', enabled: true },

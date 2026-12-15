@@ -1344,3 +1344,150 @@ export async function sendSubscriptionCancelledEmail(orderId: string, initialOrd
     return { success: false, error: error.message };
   }
 }
+
+/**
+ * Send Student Verification Approved / Declined Email to Student
+ */
+export async function sendStudentStatusEmail(params: {
+  name: string;
+  email: string;
+  studentOfficialEmail?: string;
+  status: 'Approved' | 'Declined';
+  discountPercent: number;
+  discountEnabled: boolean;
+  reason?: string;
+}) {
+  try {
+    const transporter = getTransporter();
+    const smtpFromUser = process.env.SMTP_USER || 'domealuk@gmail.com';
+    const studentName = (params.name || 'Student').trim();
+
+    const candidateEmails = [params.email, params.studentOfficialEmail]
+      .map((e) => (e || '').trim())
+      .filter((e) => e && e.includes('@') && !(e.includes('@domeal.co.uk') && !e.startsWith('admin')));
+
+    const uniqueRecipients = Array.from(new Set(candidateEmails.map((e) => e.toLowerCase()))).map(
+      (lower) => candidateEmails.find((e) => e.toLowerCase() === lower)!
+    );
+
+    if (uniqueRecipients.length === 0) {
+      return { success: false, error: 'No valid student email address found', recipients: [] };
+    }
+
+    const isApproved = params.status === 'Approved';
+
+    const subject = isApproved
+      ? `🎓 Approved! Your ${params.discountPercent}% DoMeal Student Discount is Active`
+      : 'Update on Your DoMeal Student Discount Application';
+
+    const bodyContent = isApproved
+      ? `
+        <p style="font-size: 16px; line-height: 1.6; margin-top: 0;">Hi <strong>${studentName}</strong>,</p>
+        <p style="font-size: 15px; line-height: 1.6; color: #334155;">
+          Great news! Your university ID verification has been <strong>approved</strong> by our team.
+        </p>
+
+        <div style="background-color: #ecfdf5; border: 1px solid #a7f3d0; border-left: 4px solid #10b981; border-radius: 8px; padding: 18px; margin: 22px 0;">
+          <h3 style="margin: 0 0 8px 0; color: #065f46; font-size: 16px; font-weight: 800;">
+            🎉 ${params.discountPercent}% Student Discount Unlocked
+          </h3>
+          <p style="margin: 0; font-size: 14px; color: #047857; line-height: 1.6;">
+            ${
+              params.discountEnabled
+                ? `Your <strong>${params.discountPercent}% student discount</strong> will now be <strong>automatically applied at checkout</strong> on every single-time and weekly subscription meal order—no promo code required!`
+                : `Your student status is verified! While our seasonal student promotion is currently paused, your verified badge is saved on your account and your <strong>${params.discountPercent}% discount</strong> will apply automatically as soon as the offer is active.`
+            }
+          </p>
+        </div>
+
+        <div style="background-color: #f8faf9; border: 1px solid #e2e8f0; border-radius: 8px; padding: 16px; margin: 20px 0;">
+          <table style="width: 100%; border-collapse: collapse; font-size: 14px; line-height: 1.6;">
+            <tr>
+              <td style="padding: 5px 0; color: #64748b; width: 150px;">Account Email:</td>
+              <td style="padding: 5px 0; font-weight: 600; color: #111827;">${params.email}</td>
+            </tr>
+            ${
+              params.studentOfficialEmail && params.studentOfficialEmail !== 'N/A'
+                ? `<tr>
+                    <td style="padding: 5px 0; color: #64748b;">Verified University Email:</td>
+                    <td style="padding: 5px 0; font-weight: 600; color: #111827;">${params.studentOfficialEmail}</td>
+                  </tr>`
+                : ''
+            }
+            <tr>
+              <td style="padding: 5px 0; color: #64748b;">Student Status:</td>
+              <td style="padding: 5px 0; font-weight: 800; color: #059669;">Approved ✓</td>
+            </tr>
+            <tr>
+              <td style="padding: 5px 0; color: #64748b;">Student Benefit:</td>
+              <td style="padding: 5px 0; font-weight: 800; color: #C39B54;">${params.discountPercent}% Off Meal Subtotal</td>
+            </tr>
+          </table>
+        </div>
+
+        <div style="text-align: center; margin: 28px 0;">
+          <a href="https://domeal.co.uk/menu" style="display: inline-block; background-color: #1E3B2B; color: #ffffff; text-decoration: none; font-weight: 700; font-size: 15px; padding: 14px 28px; border-radius: 10px;">
+            Order Fresh Meals Now →
+          </a>
+        </div>
+
+        <p style="font-size: 14px; line-height: 1.6; color: #475569;">
+          Simply sign in with <strong>${params.email}</strong> before checking out, and your discount will appear automatically in your order summary.
+        </p>
+        <p style="font-size: 15px; line-height: 1.6; margin-bottom: 0;">Warm regards,<br><strong style="color: #1E3B2B;">The DoMeal Team</strong></p>
+      `
+      : `
+        <p style="font-size: 16px; line-height: 1.6; margin-top: 0;">Hi <strong>${studentName}</strong>,</p>
+        <p style="font-size: 15px; line-height: 1.6; color: #334155;">
+          Thank you for submitting your student verification request with DoMeal. After reviewing your submission, we were unfortunately unable to approve your student discount application at this time.
+        </p>
+
+        <div style="background-color: #fef2f2; border: 1px solid #fecaca; border-left: 4px solid #ef4444; border-radius: 8px; padding: 16px; margin: 22px 0;">
+          <h4 style="margin: 0 0 6px 0; color: #991b1b; font-size: 14px; font-weight: 800;">
+            ${params.reason ? 'Reason for Decline' : 'Why This May Have Happened'}
+          </h4>
+          <p style="margin: 0; font-size: 13px; color: #7f1d1d; line-height: 1.6;">
+            ${
+              params.reason
+                ? params.reason
+                : 'Your student ID photo may have been unclear/cropped, the expiry date could not be verified, or the university email did not match a valid academic institution.'
+            }
+          </p>
+        </div>
+
+        <div style="background-color: #f8faf9; border: 1px solid #e2e8f0; border-radius: 8px; padding: 16px; margin: 20px 0;">
+          <h4 style="margin: 0 0 6px 0; color: #1E3B2B; font-size: 14px; font-weight: 700;">Want to Re-Verify?</h4>
+          <p style="margin: 0; font-size: 13px; color: #475569; line-height: 1.6;">
+            If you believe this was a mistake or have a clearer photo of your valid student ID card showing your name, university, and expiry date, simply reply to this email or write to <a href="mailto:admin@vegchennaisrilalitha.co.uk" style="color: #1E3B2B; font-weight: 700;">admin@vegchennaisrilalitha.co.uk</a> with your details and we will gladly re-review it.
+          </p>
+        </div>
+
+        <p style="font-size: 14px; line-height: 1.6; color: #475569;">
+          Your DoMeal account remains active, and you can browse and order from our menu anytime at <a href="https://domeal.co.uk/menu" style="color: #1E3B2B; font-weight: 700;">domeal.co.uk/menu</a>.
+        </p>
+        <p style="font-size: 15px; line-height: 1.6; margin-bottom: 0;">Warm regards,<br><strong style="color: #1E3B2B;">The DoMeal Team</strong></p>
+      `;
+
+    const html = wrapEmailHtml({
+      previewTitle: subject,
+      heading: isApproved ? 'Student Verification Approved 🎓' : 'Student Verification Update',
+      subheading: isApproved
+        ? `${params.discountPercent}% Student Discount Unlocked`
+        : 'Important information about your student discount application',
+      bodyContent,
+    });
+
+    await transporter.sendMail({
+      from: `"DoMeal Student Team" <${smtpFromUser}>`,
+      to: uniqueRecipients,
+      subject,
+      html,
+    });
+
+    console.log(`[emailService] ✅ Student ${params.status} email sent to: ${uniqueRecipients.join(', ')}`);
+    return { success: true, recipients: uniqueRecipients };
+  } catch (error: any) {
+    console.error('[emailService] ❌ Failed to send student verification email:', error);
+    return { success: false, error: error.message, recipients: [] };
+  }
+}

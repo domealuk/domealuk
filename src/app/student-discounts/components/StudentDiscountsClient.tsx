@@ -8,6 +8,7 @@ import { getApiUrl } from '@/lib/api';
 
 export default function StudentDiscountsClient() {
   const [settings, setSettings] = useState({
+    studentDiscountEnabled: true,
     studentDiscount: 30,
     studentHeaderTitle: 'Student Deals',
     studentHeaderDesc:
@@ -26,8 +27,12 @@ export default function StudentDiscountsClient() {
         const res = await fetch(getApiUrl('/api/public-settings'), { method: 'POST' });
         if (res.ok) {
           const data = await res.json();
-          if (data.studentDiscount !== undefined) {
-            setSettings((prev) => ({ ...prev, ...data }));
+          if (data.studentDiscount !== undefined || data.studentDiscountEnabled !== undefined) {
+            setSettings((prev) => ({
+              ...prev,
+              ...data,
+              studentDiscountEnabled: data.studentDiscountEnabled !== false,
+            }));
           }
         }
       } catch (error) {}
@@ -71,6 +76,11 @@ export default function StudentDiscountsClient() {
 
             {/* Discount Card Side */}
             <div className="bg-white p-8 md:p-12 rounded-3xl shadow-xl border border-border flex flex-col justify-center">
+              {settings.studentDiscountEnabled === false && (
+                <div className="mb-5 bg-amber-50 border border-amber-200 text-amber-800 px-4 py-3 rounded-xl text-sm font-700">
+                  Student discount offer is currently paused. Verify your student status now and we&apos;ll notify you as soon as it resumes!
+                </div>
+              )}
               <h2 className="text-4xl md:text-5xl font-900 text-[#1E3B2B] mb-6 leading-tight whitespace-pre-line">
                 {settings.studentTitle.replace(
                   /\{percentage\}/g,

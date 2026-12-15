@@ -55,6 +55,7 @@ const defaultSettings = {
     'Once their order is delivered, you get a £{amount} credit added to your account.',
 
   // Student
+  studentDiscountEnabled: true,
   studentDiscount: 30,
   studentHeaderTitle: 'Student Deals',
   studentHeaderDesc:
@@ -1000,8 +1001,38 @@ export default function AdminSettingsPage() {
                   </div>
                   <div className="space-y-4">
                     <h3 className="font-800 text-sm text-primary uppercase border-b pb-2">
-                      Discount Card
+                      Discount Card & Activation
                     </h3>
+                    <div className="flex items-center justify-between gap-4 p-3.5 rounded-xl border border-border bg-gray-50">
+                      <div>
+                        <p className="text-xs font-800 text-foreground">
+                          Apply Student Discount Across Orders
+                        </p>
+                        <p className="text-[11px] text-muted-foreground mt-0.5">
+                          Turn ON/OFF to dynamically enable or pause the {settings.studentDiscount}% discount on all single-time &amp; weekly orders
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={settings.studentDiscountEnabled !== false}
+                        onClick={() =>
+                          setSettings((prev) => ({
+                            ...prev,
+                            studentDiscountEnabled: prev.studentDiscountEnabled === false,
+                          }))
+                        }
+                        className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ${
+                          settings.studentDiscountEnabled !== false ? 'bg-[#1E3B2B]' : 'bg-gray-300'
+                        }`}
+                      >
+                        <span
+                          className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow transition duration-200 ${
+                            settings.studentDiscountEnabled !== false ? 'translate-x-5' : 'translate-x-0'
+                          }`}
+                        />
+                      </button>
+                    </div>
                     <div className="grid grid-cols-2 gap-3">
                       <div className="col-span-2 sm:col-span-1">
                         <label className="block text-xs font-800 text-muted-foreground mb-1.5">

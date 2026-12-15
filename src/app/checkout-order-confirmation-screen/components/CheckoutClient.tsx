@@ -193,6 +193,8 @@ function CheckoutClientContent({
     deliveryFee?: number;
     deliveryDays?: number[];
     deliverySlots?: any[];
+    studentDiscount?: number;
+    studentDiscountEnabled?: boolean;
   };
 }) {
   const { cart, cartTotal, completedOrdersCount, clearCart, checkoutData } = useCart();
@@ -338,9 +340,16 @@ function CheckoutClientContent({
             setSavedAddresses(addrs);
             if (addrs.length > 0) setSelectedAddressId(addrs[0].id);
           }
-          if (data.studentStatus === 'Approved') {
-            setIsStudentVerified(true);
-            setStudentDiscountPercentage(data.studentDiscount || 0);
+          const isStudentToggleOn = globalSettings.studentDiscountEnabled !== false;
+          if (data.studentStatus === 'Approved' && isStudentToggleOn) {
+            const livePct = Number(
+              globalSettings.studentDiscount ?? data.studentDiscount ?? 30
+            );
+            setIsStudentVerified(livePct > 0);
+            setStudentDiscountPercentage(livePct);
+          } else {
+            setIsStudentVerified(false);
+            setStudentDiscountPercentage(0);
           }
         } else {
           setValue('fullName', user.displayName || '');
@@ -390,26 +399,27 @@ function CheckoutClientContent({
             : item.price,
       }));
 
-      const subtotal = cartTotal * (deliveryDates.length || 1);
-      const studentDiscountAmt = isStudentVerified
-        ? subtotal * (studentDiscountPercentage / 100)
-        : 0;
+      const subtotal = Math.round(cartTotal * (deliveryDates.length || 1) * 100) / 100;
+      const studentDiscountAmt =
+        isStudentVerified && studentDiscountPercentage > 0
+          ? Math.round(subtotal * (studentDiscountPercentage / 100) * 100) / 100
+          : 0;
       let finalTotal = discountApplied ? Math.max(0, subtotal - discountAmount) : subtotal;
-      finalTotal = Math.max(0, finalTotal - studentDiscountAmt);
+      finalTotal = Math.max(0, Math.round((finalTotal - studentDiscountAmt) * 100) / 100);
 
       const isTestOrder = checkoutItems.some(
         (i: any) => i.id === 'test-menu-1pound' || i.tag === 'TEST_MENU' || i.name?.includes('£1 Test')
       );
 
       const deliveryFee = isTestOrder ? 0 : (globalSettings.deliveryFee ?? 5.0);
-      finalTotal = finalTotal + deliveryFee;
+      finalTotal = Math.round((finalTotal + deliveryFee) * 100) / 100;
 
       // Reusable Dabba Deposit Fee (£12.00) - waived for £1 live test orders
       const dabbaFee = isTestOrder ? 0 : 12.0;
-      finalTotal = finalTotal + dabbaFee;
+      finalTotal = Math.round((finalTotal + dabbaFee) * 100) / 100;
 
       const appliedWalletAmount = useWallet ? Math.min(walletBalance, finalTotal) : 0;
-      finalTotal = finalTotal - appliedWalletAmount;
+      finalTotal = Math.round((finalTotal - appliedWalletAmount) * 100) / 100;
 
       if (user) {
         if (selectedAddressId === 'new') {
@@ -916,27 +926,33 @@ function CheckoutClientContent({
     );
   }
 
-  const currentSubtotal = cartTotal * (deliveryDates.length || 1);
-  const studentDiscountAmtDisplay = isStudentVerified
-    ? currentSubtotal * (studentDiscountPercentage / 100)
-    : 0;
+  const currentSubtotal = Math.round(cartTotal * (deliveryDates.length || 1) * 100) / 100;
+  const studentDiscountAmtDisplay =
+    isStudentVerified && studentDiscountPercentage > 0
+      ? Math.round(currentSubtotal * (studentDiscountPercentage / 100) * 100) / 100
+      : 0;
   let finalDisplayTotal = discountApplied
     ? Math.max(0, currentSubtotal - discountAmount)
     : currentSubtotal;
-  finalDisplayTotal = Math.max(0, finalDisplayTotal - studentDiscountAmtDisplay);
+  finalDisplayTotal = Math.max(0, Math.round((finalDisplayTotal - studentDiscountAmtDisplay) * 100) / 100);
 
   const isTestCart = cart.some(
     (i: any) => i.id === 'test-menu-1pound' || i.tag === 'TEST_MENU' || i.name?.includes('£1 Test')
   );
   const deliveryFee = isTestCart ? 0 : (globalSettings.deliveryFee ?? 5.0);
-  finalDisplayTotal = finalDisplayTotal + deliveryFee;
+  finalDisplayTotal = Math.round((finalDisplayTotal + deliveryFee) * 100) / 100;
 
   // Reusable Dabba Fee (£12.00) - waived for test orders
   const dabbaFee = isTestCart ? 0 : 12.0;
-  finalDisplayTotal = finalDisplayTotal + dabbaFee;
+  finalDisplayTotal = Math.round((finalDisplayTotal + dabbaFee) * 100) / 100;
 
   const appliedWalletDisplay = useWallet ? Math.min(walletBalance, finalDisplayTotal) : 0;
-  finalDisplayTotal = finalDisplayTotal - appliedWalletDisplay;
+  finalDisplayTotal = Math.round((finalDisplayTotal - appliedWalletDisplay) * 100) / 100;
+
+  const recurringNetPrice =
+    isStudentVerified && studentDiscountPercentage > 0
+      ? Math.max(0, Math.round((cartTotal - cartTotal * (studentDiscountPercentage / 100)) * 100) / 100)
+      : Math.round(cartTotal * 100) / 100;
 
   return (
     <div className="max-w-screen-2xl mx-auto px-4 lg:px-8 xl:px-10 py-8">
@@ -1380,10 +1396,15 @@ function CheckoutClientContent({
                       </div>
                     </span>
                     <span className="tabular-nums">
-                      £{cartTotal.toFixed(2)}{' '}
+                      £{recurringNetPrice.toFixed(2)}{' '}
                       {checkoutData?.subscriptionFrequency
                         ?.toLowerCase()
                         .replace('delivery ', '') || 'every 1 week'}
+                      {isStudentVerified && studentDiscountPercentage > 0 && (
+                        <span className="block text-[10px] font-700 text-[#C39B54] text-right">
+                          Includes {studentDiscountPercentage}% Student Discount
+                        </span>
+                      )}
                     </span>
                   </div>
                 </div>
@@ -1420,6 +1441,8 @@ export default function CheckoutClient() {
     count: 4,
     deliveryFee: 5,
     deliveryDays: [1, 4],
+    studentDiscount: 30,
+    studentDiscountEnabled: true,
     deliverySlots: [
       { id: 'slot-1', label: 'Morning', time: '7:30 AM – 8:30 AM', icon: '🌅', enabled: true },
       { id: 'slot-2', label: 'Afternoon', time: '12:00 PM – 1:00 PM', icon: '☀️', enabled: true },
@@ -1439,6 +1462,8 @@ export default function CheckoutClient() {
           count: data.popupOrdersCount || 4,
           deliveryFee: data.deliveryFee ?? 5,
           deliveryDays: data.deliveryDays || [1, 4],
+          studentDiscount: data.studentDiscount !== undefined ? Number(data.studentDiscount) : 30,
+          studentDiscountEnabled: data.studentDiscountEnabled !== false,
           deliverySlots: data.deliverySlots || [
             {
               id: 'slot-1',

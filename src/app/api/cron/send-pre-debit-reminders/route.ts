@@ -1,11 +1,12 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/lib/firebase';
 import { dbAdmin } from '@/lib/firebase-admin';
-import { collection, query, where, getDocs, doc, updateDoc, serverTimestamp } from 'firebase/firestore';
+import { collection, query, where, getDocs, doc, getDoc, updateDoc, serverTimestamp } from 'firebase/firestore';
 import { FieldValue as AdminFieldValue } from 'firebase-admin/firestore';
 import { sendPreDebitReminderEmail } from '@/lib/emailService';
 import {
   calculateNextDeliveryDates,
+  computeDynamicRenewalPricing,
   formatRenewalDateString,
   isSubscriptionOrder,
 } from '@/lib/subscriptionScheduler';
@@ -27,6 +28,15 @@ async function handlePreDebitReminders(req: NextRequest) {
     const now = new Date();
     // 48 hours window for advance reminder
     const reminderThreshold = new Date(now.getTime() + 48 * 60 * 60 * 1000);
+
+    let globalSettings: any = {};
+    if (dbAdmin) {
+      const settingsSnap = await dbAdmin.collection('settings').doc('global').get();
+      if (settingsSnap.exists) globalSettings = settingsSnap.data() || {};
+    } else {
+      const settingsSnap = await getDoc(doc(db, 'settings', 'global'));
+      if (settingsSnap.exists()) globalSettings = settingsSnap.data() || {};
+    }
 
     let activeOrders: any[] = [];
 
@@ -83,7 +93,23 @@ async function handlePreDebitReminders(req: NextRequest) {
       }
 
       const frequency = baseOrder.subscriptionFrequency || 'Delivery every 1 Week';
-      const renewalAmount = Number(baseOrder.subtotal || baseOrder.total || 0);
+      let userRecord: any = null;
+      if (baseOrder.userId && baseOrder.userId !== 'guest-user') {
+        try {
+          if (dbAdmin) {
+            const uSnap = await dbAdmin.collection('users').doc(baseOrder.userId).get();
+            if (uSnap.exists) userRecord = uSnap.data();
+          } else {
+            const uSnap = await getDoc(doc(db, 'users', baseOrder.userId));
+            if (uSnap.exists()) userRecord = uSnap.data();
+          }
+        } catch {}
+      }
+      const { renewalAmount } = computeDynamicRenewalPricing({
+        baseOrder,
+        globalSettings,
+        userRecord,
+      });
       const estimatedDeliveryDates = calculateNextDeliveryDates(baseOrder.deliveryDates || [], frequency);
       const renewalDateStr = formatRenewalDateString(nextBilling);
 

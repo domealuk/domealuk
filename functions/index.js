@@ -1103,6 +1103,45 @@ const calculateNextDeliveryDatesCF = (baseDates = [], frequency = 'Delivery ever
   return [nextMonday.toISOString().split('T')[0]];
 };
 
+/**
+ * Helper to compute recurring renewal amount with live dynamic Student Discount & ON/OFF toggle.
+ */
+const computeDynamicRenewalPricingCF = async (db, baseOrder, globalSettings) => {
+  const baseSubtotal = Number(baseOrder.subtotal || baseOrder.total || 0);
+  const studentDiscountEnabled = globalSettings.studentDiscountEnabled !== false;
+  const dynamicPercent = Math.min(100, Math.max(0, Number(globalSettings.studentDiscount ?? 30)));
+
+  let isApprovedStudent = false;
+  if (baseOrder.userId && baseOrder.userId !== 'guest-user') {
+    try {
+      const uSnap = await db.collection('users').doc(baseOrder.userId).get();
+      if (uSnap.exists && uSnap.data().studentStatus === 'Approved') {
+        isApprovedStudent = true;
+      }
+    } catch (err) {
+      console.warn(`[Scheduler] Could not read user ${baseOrder.userId} for student discount:`, err.message);
+    }
+  }
+
+  if (studentDiscountEnabled && isApprovedStudent && dynamicPercent > 0 && baseSubtotal > 0) {
+    const studentDiscountApplied = Math.round(baseSubtotal * (dynamicPercent / 100) * 100) / 100;
+    const renewalAmount = Math.max(0, Math.round((baseSubtotal - studentDiscountApplied) * 100) / 100);
+    return {
+      baseSubtotal,
+      studentDiscountApplied,
+      studentDiscountPercent: dynamicPercent,
+      renewalAmount,
+    };
+  }
+
+  return {
+    baseSubtotal,
+    studentDiscountApplied: 0,
+    studentDiscountPercent: 0,
+    renewalAmount: Math.round(baseSubtotal * 100) / 100,
+  };
+};
+
 
 /**
  * Scheduled Firebase Cloud Function: Runs daily at midnight UK time (especially Saturday midnight)
@@ -1164,7 +1203,12 @@ exports.processRecurringSubscriptionsScheduled = onSchedule(
         continue; // Not due yet
       }
 
-      const renewalAmount = Number(baseOrder.subtotal || baseOrder.total || 0);
+      const {
+        baseSubtotal,
+        studentDiscountApplied,
+        studentDiscountPercent,
+        renewalAmount,
+      } = await computeDynamicRenewalPricingCF(db, baseOrder, globalSettings);
       const frequency = baseOrder.subscriptionFrequency || 'Delivery every 1 Week';
       const customerEmail = baseOrder.customerEmail || baseOrder.email || (baseOrder.address && baseOrder.address.email) || '';
       const newOrderId = `VSL-REC-${Math.floor(10000 + Math.random() * 90000)}`;
@@ -1249,11 +1293,11 @@ exports.processRecurringSubscriptionsScheduled = onSchedule(
         email: customerEmail,
         items: baseOrder.items || [],
         total: renewalAmount,
-        subtotal: renewalAmount,
+        subtotal: baseSubtotal,
         walletApplied: 0,
         discountApplied: 0,
-        studentDiscountApplied: 0,
-        studentDiscountPercent: 0,
+        studentDiscountApplied,
+        studentDiscountPercent,
         address: baseOrder.address || null,
         deliveryDates: nextDeliveryDates,
         deliverySlot: baseOrder.deliverySlot || 'Standard Delivery',
@@ -1319,6 +1363,7 @@ exports.sendPreDebitRemindersScheduled = onSchedule(
     if (snap.empty) return;
 
     const transporter = getTransporter();
+    const globalSettings = await getGlobalSettings();
 
     for (const docSnap of snap.docs) {
       const order = docSnap.data();
@@ -1336,7 +1381,8 @@ exports.sendPreDebitRemindersScheduled = onSchedule(
       const customerEmail = order.customerEmail || order.email || (order.address && order.address.email);
       if (!customerEmail || customerEmail.includes('@domeal.co.uk')) continue;
 
-      const totalAmount = Number(order.subtotal || order.total || 0).toFixed(2);
+      const { renewalAmount } = await computeDynamicRenewalPricingCF(db, order, globalSettings);
+      const totalAmount = renewalAmount.toFixed(2);
       const nextDates = calculateNextDeliveryDatesCF(order.deliveryDates || [], order.subscriptionFrequency);
       const renewalDateStr = nextBilling.toLocaleDateString('en-GB', {
         weekday: 'long',

@@ -21,10 +21,10 @@ import {
   where,
   onSnapshot,
   doc,
-  getDoc,
 } from 'firebase/firestore';
 import { db } from '@/lib/firebase';
-import { adminUpdateDoc, ADMIN_SERVER_TIMESTAMP } from '@/lib/adminFirestore';
+import { getApiUrl } from '@/lib/api';
+import { adminUpdateDoc, getAdminAuthHeaders } from '@/lib/adminFirestore';
 import { toast } from 'sonner';
 
 type StudentUser = {
@@ -48,24 +48,92 @@ export default function StudentApprovalsClient() {
   const [selectedImageUrl, setSelectedImageUrl] = useState<string | null>(null);
   const [actionLoadingId, setActionLoadingId] = useState<string | null>(null);
   const [globalStudentDiscount, setGlobalStudentDiscount] = useState<number>(30);
+  const [studentDiscountEnabled, setStudentDiscountEnabled] = useState<boolean>(true);
+  const [togglingDiscount, setTogglingDiscount] = useState<boolean>(false);
+  const [editingPct, setEditingPct] = useState<string>('30');
+  const [pendingDecision, setPendingDecision] = useState<{
+    student: StudentUser;
+    action: 'approve' | 'decline';
+  } | null>(null);
+  const [declineReason, setDeclineReason] = useState<string>('');
 
-  // Fetch student discount from settings
+  // Listen to real-time student discount % and ON/OFF toggle from settings/global
   useEffect(() => {
-    const fetchSettings = async () => {
-      try {
-        const docSnap = await getDoc(doc(db, 'settings', 'global'));
+    const unsub = onSnapshot(
+      doc(db, 'settings', 'global'),
+      (docSnap) => {
         if (docSnap.exists()) {
-          const data = docSnap.data();
+          const data = docSnap.data() || {};
           if (data.studentDiscount !== undefined) {
-            setGlobalStudentDiscount(data.studentDiscount);
+            const pct = Number(data.studentDiscount);
+            setGlobalStudentDiscount(pct);
+            setEditingPct(String(pct));
           }
+          setStudentDiscountEnabled(data.studentDiscountEnabled !== false);
         }
-      } catch (err) {
-        console.error('Error fetching global student discount settings:', err);
+      },
+      (err) => {
+        console.warn('Error listening to global student discount settings:', err.message);
       }
-    };
-    fetchSettings();
+    );
+    return () => unsub();
   }, []);
+
+  const handleToggleStudentDiscount = async () => {
+    setTogglingDiscount(true);
+    const nextState = !studentDiscountEnabled;
+    try {
+      const headers = await getAdminAuthHeaders();
+      const res = await fetch(getApiUrl('/api/admin/toggle-student-discount'), {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ enabled: nextState }),
+      });
+      const data = await res.json();
+      if (res.ok && data.success) {
+        setStudentDiscountEnabled(data.enabled);
+        toast.success(
+          data.enabled
+            ? `Student discount (${data.percentage}%) turned ON for single & weekly orders.`
+            : 'Student discount turned OFF. 0% will apply until re-enabled.'
+        );
+      } else {
+        toast.error(data.error || 'Failed to toggle student discount.');
+      }
+    } catch (err: any) {
+      toast.error(err.message || 'Connection error.');
+    } finally {
+      setTogglingDiscount(false);
+    }
+  };
+
+  const handleSaveDiscountPercentage = async () => {
+    const num = Number(editingPct);
+    if (isNaN(num) || num < 0 || num > 100) {
+      toast.error('Please enter a valid percentage between 0 and 100.');
+      return;
+    }
+    setTogglingDiscount(true);
+    try {
+      const headers = await getAdminAuthHeaders();
+      const res = await fetch(getApiUrl('/api/admin/toggle-student-discount'), {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ percentage: num }),
+      });
+      const data = await res.json();
+      if (res.ok && data.success) {
+        setGlobalStudentDiscount(data.percentage);
+        toast.success(`Student discount updated dynamically to ${data.percentage}%.`);
+      } else {
+        toast.error(data.error || 'Failed to update percentage.');
+      }
+    } catch (err: any) {
+      toast.error(err.message || 'Connection error.');
+    } finally {
+      setTogglingDiscount(false);
+    }
+  };
 
   // Subscribe to students list
   useEffect(() => {
@@ -97,34 +165,44 @@ export default function StudentApprovalsClient() {
     return () => unsub();
   }, []);
 
-  const handleApprove = async (studentId: string) => {
-    setActionLoadingId(studentId);
+  const confirmStudentDecision = async () => {
+    if (!pendingDecision) return;
+    const { student, action } = pendingDecision;
+    setActionLoadingId(student.id);
     try {
-      await adminUpdateDoc('users', studentId, {
-        studentStatus: 'Approved',
-        studentDiscount: globalStudentDiscount,
-        studentVerifiedAt: ADMIN_SERVER_TIMESTAMP,
+      const headers = await getAdminAuthHeaders();
+      const res = await fetch(getApiUrl('/api/admin/student-verification'), {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          studentId: student.id,
+          action,
+          reason: action === 'decline' ? declineReason.trim() : undefined,
+        }),
       });
-      toast.success('Student verified and approved successfully! 🎓');
+      const data = await res.json();
+      if (res.ok && data.success) {
+        if (action === 'approve') {
+          if (data.emailSent) {
+            toast.success(`Student approved (${data.discountPercent}% off) & confirmation email delivered! 🎓`);
+          } else {
+            toast.warning(`Student approved, but email failed to send: ${data.emailError || 'Check SMTP config'}`);
+          }
+        } else {
+          if (data.emailSent) {
+            toast.success('Student application declined & notification email sent.');
+          } else {
+            toast.warning(`Application declined, but email failed to send: ${data.emailError || 'Check SMTP config'}`);
+          }
+        }
+        setPendingDecision(null);
+        setDeclineReason('');
+      } else {
+        toast.error(data.error || 'Failed to process student verification.');
+      }
     } catch (err: any) {
       console.error(err);
-      toast.error('Failed to approve student verification.');
-    } finally {
-      setActionLoadingId(null);
-    }
-  };
-
-  const handleDecline = async (studentId: string) => {
-    setActionLoadingId(studentId);
-    try {
-      await adminUpdateDoc('users', studentId, {
-        studentStatus: 'Declined',
-        studentVerifiedAt: ADMIN_SERVER_TIMESTAMP,
-      });
-      toast.success('Student verification declined.');
-    } catch (err: any) {
-      console.error(err);
-      toast.error('Failed to decline student verification.');
+      toast.error(err.message || 'Network error while updating verification.');
     } finally {
       setActionLoadingId(null);
     }
@@ -150,20 +228,90 @@ export default function StudentApprovalsClient() {
   return (
     <div className="space-y-6">
       {/* Header */}
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
         <div>
           <h1 className="text-2xl font-extrabold text-[#1E3B2B]">Student Discount Approvals</h1>
           <p className="text-sm text-muted-foreground">
-            Manage and verify student status submissions
+            Manage and verify student status submissions with automated email notifications
           </p>
         </div>
-        <div className="bg-[#C39B54]/10 border border-[#C39B54]/30 px-4 py-3 rounded-2xl flex items-center gap-3">
-          <GraduationCap className="text-[#C39B54]" size={24} />
-          <div>
-            <p className="text-[10px] font-800 text-[#C39B54] uppercase tracking-wider">
-              Active Student Discount
-            </p>
-            <p className="text-sm font-800 text-foreground">{globalStudentDiscount}% Off Orders</p>
+
+        {/* Dynamic Student Discount & ON/OFF Toggle Control */}
+        <div
+          className={`border-2 px-4 py-3 rounded-2xl flex flex-wrap items-center gap-4 shadow-xs transition-colors ${
+            studentDiscountEnabled
+              ? 'bg-[#C39B54]/10 border-[#C39B54]/40'
+              : 'bg-gray-100 border-gray-300'
+          }`}
+        >
+          <div className="flex items-center gap-3">
+            <div
+              className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
+                studentDiscountEnabled
+                  ? 'bg-[#C39B54]/20 text-[#C39B54]'
+                  : 'bg-gray-200 text-gray-500'
+              }`}
+            >
+              <GraduationCap size={22} />
+            </div>
+            <div>
+              <p
+                className={`text-[10px] font-800 uppercase tracking-wider ${
+                  studentDiscountEnabled ? 'text-[#C39B54]' : 'text-gray-500'
+                }`}
+              >
+                {studentDiscountEnabled ? 'Student Discount ON' : 'Student Discount OFF'}
+              </p>
+              <div className="flex items-center gap-1.5 mt-0.5">
+                <input
+                  type="number"
+                  min={0}
+                  max={100}
+                  value={editingPct}
+                  onChange={(e) => setEditingPct(e.target.value)}
+                  className="w-14 px-2 py-0.5 text-sm font-800 bg-white border border-border rounded-lg text-foreground tabular-nums focus:outline-none focus:ring-2 focus:ring-[#1E3B2B]/20"
+                  title="Dynamic Student Discount %"
+                />
+                <span className="text-sm font-800 text-foreground">% Off Orders</span>
+                {Number(editingPct) !== globalStudentDiscount && (
+                  <button
+                    type="button"
+                    disabled={togglingDiscount}
+                    onClick={handleSaveDiscountPercentage}
+                    className="ml-1 text-[11px] font-800 bg-[#1E3B2B] text-white px-2.5 py-1 rounded-lg hover:bg-[#14261A] transition-colors disabled:opacity-50"
+                  >
+                    Apply
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2.5 pl-3 border-l border-border/70">
+            <span className="text-xs font-700 text-muted-foreground">
+              {studentDiscountEnabled ? 'Enabled' : 'Paused'}
+            </span>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={studentDiscountEnabled}
+              disabled={togglingDiscount}
+              onClick={handleToggleStudentDiscount}
+              className={`relative inline-flex h-7 w-13 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none disabled:opacity-50 ${
+                studentDiscountEnabled ? 'bg-[#1E3B2B]' : 'bg-gray-400'
+              }`}
+              title={
+                studentDiscountEnabled
+                  ? 'Click to turn OFF student discount across all orders'
+                  : 'Click to turn ON student discount across all orders'
+              }
+            >
+              <span
+                className={`pointer-events-none inline-block h-6 w-6 transform rounded-full bg-white shadow ring-0 transition duration-200 ease-in-out ${
+                  studentDiscountEnabled ? 'translate-x-6' : 'translate-x-0'
+                }`}
+              />
+            </button>
           </div>
         </div>
       </div>
@@ -329,30 +477,24 @@ export default function StudentApprovalsClient() {
                     <button
                       type="button"
                       disabled={actionLoadingId !== null}
-                      onClick={() => handleApprove(student.id)}
+                      onClick={() => {
+                        setDeclineReason('');
+                        setPendingDecision({ student, action: 'approve' });
+                      }}
                       className="flex-1 bg-[#1E3B2B] hover:bg-[#14261A] text-white text-xs font-700 py-2.5 rounded-xl transition-all flex items-center justify-center gap-1.5 shadow-sm active:scale-95 disabled:opacity-50"
                     >
-                      {actionLoadingId === student.id ? (
-                        <div className="w-3.5 h-3.5 border-2 border-white border-t-transparent rounded-full animate-spin"></div>
-                      ) : (
-                        <>
-                          <Check size={14} /> Approve
-                        </>
-                      )}
+                      <Check size={14} /> Approve
                     </button>
                     <button
                       type="button"
                       disabled={actionLoadingId !== null}
-                      onClick={() => handleDecline(student.id)}
+                      onClick={() => {
+                        setDeclineReason('');
+                        setPendingDecision({ student, action: 'decline' });
+                      }}
                       className="flex-1 bg-white hover:bg-red-50 text-red-600 border border-red-200 text-xs font-700 py-2.5 rounded-xl transition-all flex items-center justify-center gap-1.5 shadow-sm active:scale-95 disabled:opacity-50"
                     >
-                      {actionLoadingId === student.id ? (
-                        <div className="w-3.5 h-3.5 border-2 border-red-600 border-t-transparent rounded-full animate-spin"></div>
-                      ) : (
-                        <>
-                          <X size={14} /> Decline
-                        </>
-                      )}
+                      <X size={14} /> Decline
                     </button>
                   </div>
                 )}
@@ -380,6 +522,166 @@ export default function StudentApprovalsClient() {
               </div>
             </div>
           ))}
+        </div>
+      )}
+
+      {/* Confirmation Popup Modal for Approve / Decline + Email */}
+      {pendingDecision && (
+        <div
+          className="fixed inset-0 z-[210] bg-black/60 backdrop-blur-sm flex items-center justify-center p-4 animate-in fade-in duration-200"
+          onClick={() => {
+            if (!actionLoadingId) {
+              setPendingDecision(null);
+              setDeclineReason('');
+            }
+          }}
+        >
+          <div
+            className="bg-white rounded-3xl max-w-md w-full p-6 shadow-2xl border border-border animate-in zoom-in-95 duration-200"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3 mb-4">
+              <div className="flex items-center gap-3">
+                <div
+                  className={`w-11 h-11 rounded-2xl flex items-center justify-center shrink-0 ${
+                    pendingDecision.action === 'approve'
+                      ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                      : 'bg-red-50 text-red-600 border border-red-200'
+                  }`}
+                >
+                  {pendingDecision.action === 'approve' ? (
+                    <CheckCircle2 size={22} />
+                  ) : (
+                    <XCircle size={22} />
+                  )}
+                </div>
+                <div>
+                  <h3 className="text-lg font-800 text-foreground">
+                    {pendingDecision.action === 'approve'
+                      ? 'Confirm Student Approval'
+                      : 'Confirm Application Decline'}
+                  </h3>
+                  <p className="text-xs text-muted-foreground">
+                    An official email notification will be sent automatically
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={actionLoadingId !== null}
+                onClick={() => {
+                  setPendingDecision(null);
+                  setDeclineReason('');
+                }}
+                className="p-1.5 rounded-full text-muted-foreground hover:bg-gray-100 transition-colors"
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            <div className="bg-gray-50 border border-border rounded-xl p-3.5 text-xs space-y-1.5 mb-4">
+              <div className="flex justify-between gap-2">
+                <span className="text-muted-foreground font-600">Student Name:</span>
+                <span className="font-800 text-foreground">{pendingDecision.student.name}</span>
+              </div>
+              <div className="flex justify-between gap-2">
+                <span className="text-muted-foreground font-600">Account Email:</span>
+                <span className="font-600 text-foreground truncate">
+                  {pendingDecision.student.email}
+                </span>
+              </div>
+              <div className="flex justify-between gap-2">
+                <span className="text-muted-foreground font-600">University Email:</span>
+                <span className="font-700 text-primary truncate">
+                  {pendingDecision.student.studentOfficialEmail}
+                </span>
+              </div>
+              {pendingDecision.action === 'approve' && (
+                <div className="flex justify-between gap-2 pt-1 border-t border-border/60">
+                  <span className="text-muted-foreground font-600">Dynamic Discount:</span>
+                  <span className="font-800 text-emerald-700">
+                    {globalStudentDiscount}% Off ({studentDiscountEnabled ? 'Active' : 'Currently Paused'})
+                  </span>
+                </div>
+              )}
+            </div>
+
+            {pendingDecision.action === 'approve' ? (
+              <p className="text-xs text-muted-foreground leading-relaxed mb-5">
+                Approving this student unlocks their <strong>{globalStudentDiscount}%</strong>{' '}
+                student discount across single-time and weekly recurring orders, and delivers a
+                branded approval email to both their sign-up and official university email.
+              </p>
+            ) : (
+              <div className="space-y-2.5 mb-5">
+                <label className="block text-xs font-700 text-foreground">
+                  Reason for Decline (Optional — included in rejection email)
+                </label>
+                <div className="flex flex-wrap gap-1.5">
+                  {[
+                    'ID card photo is blurry or unreadable',
+                    'Student ID appears expired',
+                    'University email could not be verified',
+                  ].map((preset) => (
+                    <button
+                      key={preset}
+                      type="button"
+                      onClick={() => setDeclineReason(preset)}
+                      className={`text-[11px] font-600 px-2.5 py-1 rounded-lg border transition-colors ${
+                        declineReason === preset
+                          ? 'bg-red-50 text-red-700 border-red-300'
+                          : 'bg-white text-muted-foreground border-border hover:bg-gray-50'
+                      }`}
+                    >
+                      {preset}
+                    </button>
+                  ))}
+                </div>
+                <textarea
+                  rows={2}
+                  value={declineReason}
+                  onChange={(e) => setDeclineReason(e.target.value)}
+                  placeholder="Enter a brief reason or leave blank for standard polite message..."
+                  className="w-full border border-border rounded-xl px-3 py-2 text-xs focus:outline-none focus:ring-2 focus:ring-red-200 resize-none"
+                />
+              </div>
+            )}
+
+            <div className="flex gap-3">
+              <button
+                type="button"
+                disabled={actionLoadingId !== null}
+                onClick={() => {
+                  setPendingDecision(null);
+                  setDeclineReason('');
+                }}
+                className="flex-1 bg-white border border-border text-foreground text-xs font-700 py-3 rounded-xl hover:bg-gray-50 transition-all disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={actionLoadingId !== null}
+                onClick={confirmStudentDecision}
+                className={`flex-1 text-white text-xs font-800 py-3 rounded-xl transition-all flex items-center justify-center gap-2 shadow-sm disabled:opacity-50 ${
+                  pendingDecision.action === 'approve'
+                    ? 'bg-[#1E3B2B] hover:bg-[#14261A]'
+                    : 'bg-red-600 hover:bg-red-700'
+                }`}
+              >
+                {actionLoadingId === pendingDecision.student.id ? (
+                  <>
+                    <span className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" />
+                    Sending Email...
+                  </>
+                ) : pendingDecision.action === 'approve' ? (
+                  'Approve & Send Email'
+                ) : (
+                  'Decline & Send Email'
+                )}
+              </button>
+            </div>
+          </div>
         </div>
       )}
 
