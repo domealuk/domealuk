@@ -9,6 +9,11 @@ import { useAuth } from '@/context/AuthContext';
 import { db } from '@/lib/firebase';
 import { doc, getDoc } from 'firebase/firestore';
 import { getApiUrl } from '@/lib/api';
+import {
+  computeDabbaDepositFee,
+  isTestOrderItems,
+  STANDARD_DABBA_DEPOSIT,
+} from '@/lib/orderHelpers';
 
 function CustomDatePicker({
   values,
@@ -138,6 +143,7 @@ export default function BasketClient() {
     updateQty,
     cartTotal,
     completedOrdersCount,
+    hasPaidDabbaDeposit,
     isStudentDiscountActive,
     studentDiscountPercent,
     checkoutData,
@@ -236,16 +242,13 @@ export default function BasketClient() {
   };
 
   const isCartEmpty = cart.length === 0;
-  const isTestCart =
-    !isCartEmpty &&
-    cart.some(
-      (item: any) =>
-        item.id === 'test-menu-1pound' ||
-        item.tag === 'TEST_MENU' ||
-        item.name?.includes('£1 Test')
-    );
+  const isTestCart = !isCartEmpty && isTestOrderItems(cart);
 
-  const dabbaFee = isCartEmpty ? 0 : isTestCart ? 0 : 12.0;
+  const dabbaFee = computeDabbaDepositFee({
+    isCartEmpty,
+    items: cart,
+    hasPaidDabbaDeposit,
+  });
   const deliveryFee = isCartEmpty ? 0 : isTestCart ? 0 : (globalSettings.deliveryFee ?? 5.0);
   const calculatedTotal = isCartEmpty ? 0 : cartTotal + dabbaFee + deliveryFee;
 
@@ -404,8 +407,26 @@ export default function BasketClient() {
                     </p>
                   </div>
                 </div>
-                <div className="text-right">
-                  <span className="font-600 text-foreground">£12.00</span>
+                <div className="text-right shrink-0">
+                  {isTestCart ? (
+                    <>
+                      <span className="font-700 text-emerald-600">£0.00</span>
+                      <span className="block text-[11px] font-600 text-emerald-700">
+                        Test order waived
+                      </span>
+                    </>
+                  ) : hasPaidDabbaDeposit ? (
+                    <>
+                      <span className="font-700 text-emerald-600">£0.00</span>
+                      <span className="block text-[11px] font-600 text-emerald-700">
+                        Deposit already paid
+                      </span>
+                    </>
+                  ) : (
+                    <span className="font-600 text-foreground">
+                      £{STANDARD_DABBA_DEPOSIT.toFixed(2)}
+                    </span>
+                  )}
                 </div>
               </div>
             )}
@@ -493,8 +514,10 @@ export default function BasketClient() {
                     '£0.00'
                   ) : isTestCart ? (
                     <span className="text-emerald-600 font-700">£0.00 (Test Waived)</span>
+                  ) : hasPaidDabbaDeposit ? (
+                    <span className="text-emerald-600 font-700">£0.00 (Already Paid)</span>
                   ) : (
-                    '£12.00'
+                    `£${STANDARD_DABBA_DEPOSIT.toFixed(2)}`
                   )}
                 </span>
               </div>

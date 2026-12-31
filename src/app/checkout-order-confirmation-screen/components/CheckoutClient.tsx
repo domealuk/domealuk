@@ -34,10 +34,19 @@ import {
   serverTimestamp,
   addDoc,
   collection,
+  getDocs,
+  query,
+  where,
 } from 'firebase/firestore';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { getApiUrl } from '@/lib/api';
 import { db } from '@/lib/firebase';
+import {
+  computeDabbaDepositFee,
+  isTestOrderItems,
+  shouldWaiveDabbaDeposit,
+  STANDARD_DABBA_DEPOSIT,
+} from '@/lib/orderHelpers';
 
 type AddressForm = {
   fullName: string;
@@ -197,7 +206,15 @@ function CheckoutClientContent({
     studentDiscountEnabled?: boolean;
   };
 }) {
-  const { cart, cartTotal, completedOrdersCount, clearCart, checkoutData } = useCart();
+  const {
+    cart,
+    cartTotal,
+    completedOrdersCount,
+    hasPaidDabbaDeposit,
+    ordersLoaded,
+    clearCart,
+    checkoutData,
+  } = useCart();
   const { user } = useAuth();
   const searchParams = useSearchParams();
   const router = useRouter();
@@ -275,7 +292,12 @@ function CheckoutClientContent({
               discountApplied: orderData.discountApplied,
               walletApplied: orderData.walletApplied,
               deliveryFee: orderData.deliveryFee !== undefined ? orderData.deliveryFee : 5.0,
-              dabbaFee: orderData.dabbaFee !== undefined ? orderData.dabbaFee : 12.0,
+              dabbaFee:
+                orderData.dabbaFee !== undefined
+                  ? orderData.dabbaFee
+                  : orderData.dabbaFeeApplied
+                    ? STANDARD_DABBA_DEPOSIT
+                    : 0,
               subscriptionFrequency: orderData.subscriptionFrequency || checkoutData?.subscriptionFrequency || 'Delivery every 1 Week',
               deliveryDates: orderData.deliveryDates || deliveryDates,
               deliverySlot: orderData.deliverySlot || selectedSlot,
@@ -409,15 +431,30 @@ function CheckoutClientContent({
       let finalTotal = discountApplied ? Math.max(0, subtotal - discountAmount) : subtotal;
       finalTotal = Math.max(0, Math.round((finalTotal - studentDiscountAmt) * 100) / 100);
 
-      const isTestOrder = checkoutItems.some(
-        (i: any) => i.id === 'test-menu-1pound' || i.tag === 'TEST_MENU' || i.name?.includes('£1 Test')
-      );
+      const isTestOrder = isTestOrderItems(checkoutItems);
+
+      let effectiveHasPaidDabbaDeposit = hasPaidDabbaDeposit;
+      if (user && !ordersLoaded && !effectiveHasPaidDabbaDeposit) {
+        try {
+          const ordersSnap = await getDocs(
+            query(collection(db, 'orders'), where('userId', '==', user.uid))
+          );
+          effectiveHasPaidDabbaDeposit = shouldWaiveDabbaDeposit(
+            ordersSnap.docs.map((d) => d.data())
+          );
+        } catch (orderCheckErr) {
+          console.warn('Could not check prior dabba deposit before checkout:', orderCheckErr);
+        }
+      }
 
       const deliveryFee = isTestOrder ? 0 : (globalSettings.deliveryFee ?? 5.0);
       finalTotal = Math.round((finalTotal + deliveryFee) * 100) / 100;
 
-      // Reusable Dabba Deposit Fee (£12.00) - waived for £1 live test orders
-      const dabbaFee = isTestOrder ? 0 : 12.0;
+      // Reusable Dabba Deposit Fee (£12.00 one-off on first real order)
+      const dabbaFee = computeDabbaDepositFee({
+        items: checkoutItems,
+        hasPaidDabbaDeposit: effectiveHasPaidDabbaDeposit,
+      });
       finalTotal = Math.round((finalTotal + dabbaFee) * 100) / 100;
 
       const appliedWalletAmount = useWallet ? Math.min(walletBalance, finalTotal) : 0;
@@ -475,8 +512,8 @@ function CheckoutClientContent({
           createdAt: serverTimestamp(),
           status: 'Order Received',
           deliveryFee: deliveryFee,
-          dabbaFeeApplied: true,
-          dabbaFee: 12.0,
+          dabbaFeeApplied: dabbaFee > 0,
+          dabbaFee,
           confirmationEmailSent: false,
         });
 
@@ -503,7 +540,7 @@ function CheckoutClientContent({
           discountApplied: discountApplied ? discountAmount : 0,
           walletApplied: appliedWalletAmount,
           deliveryFee: deliveryFee,
-          dabbaFee: 12.0,
+          dabbaFee,
           subscriptionFrequency: checkoutData?.subscriptionFrequency || 'Delivery every 1 Week',
           deliveryDates,
           deliverySlot: formattedSlot || selectedSlot,
@@ -554,7 +591,7 @@ function CheckoutClientContent({
             studentDiscountPercent: isStudentVerified ? studentDiscountPercentage : 0,
             allergiesInfo: checkoutData?.allergiesInfo || '',
             items: checkoutItems,
-            dabbaFeeApplied: !isTestOrder,
+            dabbaFeeApplied: dabbaFee > 0,
           }),
         });
 
@@ -938,14 +975,16 @@ function CheckoutClientContent({
     : currentSubtotal;
   finalDisplayTotal = Math.max(0, Math.round((finalDisplayTotal - studentDiscountAmtDisplay) * 100) / 100);
 
-  const isTestCart = cart.some(
-    (i: any) => i.id === 'test-menu-1pound' || i.tag === 'TEST_MENU' || i.name?.includes('£1 Test')
-  );
+  const isTestCart = isTestOrderItems(cart);
   const deliveryFee = isTestCart ? 0 : (globalSettings.deliveryFee ?? 5.0);
   finalDisplayTotal = Math.round((finalDisplayTotal + deliveryFee) * 100) / 100;
 
-  // Reusable Dabba Fee (£12.00) - waived for test orders
-  const dabbaFee = isTestCart ? 0 : 12.0;
+  // Reusable Dabba Fee (£12.00 one-off on first real order)
+  const dabbaFee = computeDabbaDepositFee({
+    isCartEmpty: cart.length === 0,
+    items: cart,
+    hasPaidDabbaDeposit,
+  });
   finalDisplayTotal = Math.round((finalDisplayTotal + dabbaFee) * 100) / 100;
 
   const appliedWalletDisplay = useWallet ? Math.min(walletBalance, finalDisplayTotal) : 0;
@@ -1332,14 +1371,16 @@ function CheckoutClientContent({
                       <span className="tabular-nums">-£{studentDiscountAmtDisplay.toFixed(2)}</span>
                     </div>
                   )}
-                  {/* Reusable Dabba Deposit Fee (£12) */}
+                  {/* Reusable Dabba Deposit Fee (£12 one-off on first real order) */}
                   <div className="flex justify-between text-[15px] font-500 mb-3 text-gray-800">
                     <span>Reusable Dabba Deposit</span>
                     <span className="tabular-nums">
                       {isTestCart ? (
                         <span className="text-emerald-600 font-700">£0.00 (Test Waived)</span>
+                      ) : hasPaidDabbaDeposit ? (
+                        <span className="text-emerald-600 font-700">£0.00 (Already Paid)</span>
                       ) : (
-                        '£12.00'
+                        `£${STANDARD_DABBA_DEPOSIT.toFixed(2)}`
                       )}
                     </span>
                   </div>

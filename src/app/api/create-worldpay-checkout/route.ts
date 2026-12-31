@@ -4,6 +4,7 @@ import { dbAdmin } from '@/lib/firebase-admin';
 import { doc, setDoc, serverTimestamp } from 'firebase/firestore';
 import { FieldValue as AdminFieldValue } from 'firebase-admin/firestore';
 import { createWorldpayPaymentPage } from '@/lib/worldpay';
+import { resolveServerDabbaDeposit } from '@/lib/dabbaDepositServer';
 
 export async function POST(req: NextRequest) {
   try {
@@ -31,11 +32,21 @@ export async function POST(req: NextRequest) {
       dabbaFeeApplied,
     } = await req.json();
 
-    if (!orderId || !amount) {
+    if (!orderId || amount === undefined || amount === null || !Number.isFinite(Number(amount)) || Number(amount) <= 0) {
       return NextResponse.json({ error: 'Missing required parameters (orderId, amount)' }, { status: 400 });
     }
 
     const customerEmail = email || 'customer@domeal.co.uk';
+
+    // Server-side guard: ensure the £12 Reusable Dabba Deposit is only charged once per customer
+    const resolvedDabba = await resolveServerDabbaDeposit({
+      userId,
+      email: customerEmail,
+      items,
+      dabbaFeeApplied,
+      amount: Number(amount),
+      walletApplied,
+    });
 
     // Ensure deliveryDates never contain stale/past dates
     const todayStr = new Date().toISOString().split('T')[0];
@@ -59,9 +70,9 @@ export async function POST(req: NextRequest) {
       customerEmail,
       email: customerEmail,
       items: items || [],
-      total: amount,
-      subtotal: subtotal || amount,
-      walletApplied: walletApplied || 0,
+      total: resolvedDabba.amount,
+      subtotal: subtotal || resolvedDabba.amount,
+      walletApplied: resolvedDabba.walletApplied,
       discountApplied: discountApplied || 0,
       studentDiscountApplied: studentDiscountApplied || 0,
       studentDiscountPercent: studentDiscountPercent || 0,
@@ -76,8 +87,8 @@ export async function POST(req: NextRequest) {
       allergiesInfo: allergiesInfo || '',
       createdAt: dbAdmin ? AdminFieldValue.serverTimestamp() : serverTimestamp(),
       status: 'Pending Payment',
-      dabbaFeeApplied: dabbaFeeApplied || false,
-      dabbaFee: dabbaFeeApplied ? 12.0 : 0,
+      dabbaFeeApplied: resolvedDabba.dabbaFeeApplied,
+      dabbaFee: resolvedDabba.dabbaFee,
       deliveryFee: deliveryFee !== undefined ? deliveryFee : 5.0,
       confirmationEmailSent: false,
     };
@@ -94,10 +105,16 @@ export async function POST(req: NextRequest) {
     const failureUrl = `${origin}/checkout-order-confirmation-screen?status=failure&order_id=${orderId}`;
     const cancelUrl = `${origin}/checkout-order-confirmation-screen?status=cancel&order_id=${orderId}`;
 
+    // If waiving the one-off dabba deposit drops the remaining card total to £0,
+    // complete via successUrl where verify-checkout-session finalizes wallet & emails.
+    if (resolvedDabba.amount <= 0) {
+      return NextResponse.json({ url: successUrl });
+    }
+
     // 3. Request Hosted Payment Page from Worldpay
     const { redirectUrl } = await createWorldpayPaymentPage({
       transactionReference: orderId,
-      amount: Number(amount),
+      amount: resolvedDabba.amount,
       currencyCode: 'GBP',
       customerEmail,
       customerName: name,

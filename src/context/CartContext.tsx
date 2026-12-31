@@ -5,6 +5,7 @@ import { doc, onSnapshot, setDoc, collection, query, where } from 'firebase/fire
 import { db } from '@/lib/firebase';
 import { toast } from 'sonner';
 import { useRouter } from 'next/navigation';
+import { isOrderCountableInRevenue, shouldWaiveDabbaDeposit } from '@/lib/orderHelpers';
 
 export interface CartItem {
   id: string;
@@ -39,6 +40,8 @@ interface CartContextType {
   cartCount: number;
   cartTotal: number;
   completedOrdersCount: number;
+  hasPaidDabbaDeposit: boolean;
+  ordersLoaded: boolean;
   isStudentDiscountActive: boolean;
   studentDiscountPercent: number;
   isCartOpen: boolean;
@@ -55,6 +58,8 @@ const CartContext = createContext<CartContextType>({
   cartCount: 0,
   cartTotal: 0,
   completedOrdersCount: 0,
+  hasPaidDabbaDeposit: false,
+  ordersLoaded: false,
   isStudentDiscountActive: false,
   studentDiscountPercent: 30,
   isCartOpen: false,
@@ -70,6 +75,8 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
   const [isCartOpen, setIsCartOpen] = useState(false);
   const [checkoutData, setCheckoutData] = useState<CheckoutData>({});
   const [completedOrdersCount, setCompletedOrdersCount] = useState<number>(0);
+  const [hasPaidDabbaDeposit, setHasPaidDabbaDeposit] = useState<boolean>(false);
+  const [ordersLoaded, setOrdersLoaded] = useState<boolean>(false);
   const [studentStatus, setStudentStatus] = useState<string>('');
   const [studentDiscountEnabled, setStudentDiscountEnabled] = useState<boolean>(true);
   const [studentDiscountPercent, setStudentDiscountPercent] = useState<number>(30);
@@ -100,8 +107,12 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     if (!user) {
       setStudentStatus('');
+      setCompletedOrdersCount(0);
+      setHasPaidDabbaDeposit(false);
+      setOrdersLoaded(true);
       return;
     }
+    setOrdersLoaded(false);
 
     let guestCart: any = null;
     try {
@@ -144,22 +155,20 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
       }
     );
 
-    // Listen to successful/placed orders to compute completedOrdersCount
+    // Listen to successful/placed orders to compute completedOrdersCount & dabba deposit status
     const q = query(collection(db, 'orders'), where('userId', '==', user.uid));
     const unsubOrders = onSnapshot(
       q,
       (snap) => {
         const ordersData = snap.docs.map((doc) => doc.data());
-        const successfulOrders = ordersData.filter(
-          (o) =>
-            o.status !== 'Cancelled' &&
-            o.status !== 'Pending Payment' &&
-            o.status !== 'Payment Failed'
-        );
+        const successfulOrders = ordersData.filter((o) => isOrderCountableInRevenue(o));
         setCompletedOrdersCount(successfulOrders.length);
+        setHasPaidDabbaDeposit(shouldWaiveDabbaDeposit(ordersData));
+        setOrdersLoaded(true);
       },
       (err) => {
         console.warn('CartContext orders snapshot listener handled:', err.message);
+        setOrdersLoaded(true);
       }
     );
 
@@ -273,6 +282,8 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
         cartCount,
         cartTotal,
         completedOrdersCount,
+        hasPaidDabbaDeposit,
+        ordersLoaded,
         isStudentDiscountActive,
         studentDiscountPercent,
         isCartOpen,

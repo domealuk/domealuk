@@ -4,6 +4,7 @@ import { db } from '@/lib/firebase';
 import { dbAdmin } from '@/lib/firebase-admin';
 import { FieldValue as AdminFieldValue } from 'firebase-admin/firestore';
 import { doc, getDoc, setDoc, updateDoc, serverTimestamp } from 'firebase/firestore';
+import { resolveServerDabbaDeposit } from '@/lib/dabbaDepositServer';
 
 export async function POST(req: NextRequest) {
   try {
@@ -120,10 +121,19 @@ export async function POST(req: NextRequest) {
       }
     }
 
-    // 3. Create a Price object for Stripe Checkout
-    let recurringAmount = amount;
-    if (dabbaFeeApplied) {
-      recurringAmount = Math.max(0, amount - 12.0);
+    // 3. Resolve one-off Reusable Dabba Deposit server-side & create Stripe Price
+    const resolvedDabba = await resolveServerDabbaDeposit({
+      userId,
+      email,
+      items,
+      dabbaFeeApplied,
+      amount: Number(amount),
+      walletApplied,
+    });
+
+    let recurringAmount = resolvedDabba.amount;
+    if (resolvedDabba.dabbaFeeApplied) {
+      recurringAmount = Math.max(0, resolvedDabba.amount - resolvedDabba.dabbaFee);
     }
     const unitAmount = Math.round(recurringAmount * 100);
     const interval = 'week';
@@ -148,12 +158,12 @@ export async function POST(req: NextRequest) {
       },
     ];
 
-    if (dabbaFeeApplied) {
+    if (resolvedDabba.dabbaFeeApplied) {
       const dabbaPrice = await stripe.prices.create({
         product_data: {
           name: 'Reusable Dabba Deposit Fee',
         },
-        unit_amount: 1200, // £12.00
+        unit_amount: Math.round(resolvedDabba.dabbaFee * 100), // £12.00
         currency: 'gbp',
       });
       lineItems.push({
@@ -215,9 +225,9 @@ export async function POST(req: NextRequest) {
       customerEmail: email,
       email: email,
       items: items || [],
-      total: amount,
-      subtotal,
-      walletApplied,
+      total: resolvedDabba.amount,
+      subtotal: subtotal || resolvedDabba.amount,
+      walletApplied: resolvedDabba.walletApplied,
       discountApplied,
       studentDiscountApplied,
       studentDiscountPercent,
@@ -233,8 +243,8 @@ export async function POST(req: NextRequest) {
       allergiesInfo,
       createdAt: dbAdmin ? AdminFieldValue.serverTimestamp() : serverTimestamp(),
       status: 'Pending Payment',
-      dabbaFeeApplied: dabbaFeeApplied || false,
-      dabbaFee: dabbaFeeApplied ? 12.0 : 0,
+      dabbaFeeApplied: resolvedDabba.dabbaFeeApplied,
+      dabbaFee: resolvedDabba.dabbaFee,
       deliveryFee: deliveryFee !== undefined ? deliveryFee : 5.0,
       confirmationEmailSent: false,
     };

@@ -124,3 +124,61 @@ export function getTimestampMillis(ts: any): number {
   const date = parseFirestoreDate(ts);
   return date ? date.getTime() : 0;
 }
+
+export const STANDARD_DABBA_DEPOSIT = 12.0;
+
+/**
+ * Returns true if any item in the cart/order is the £1 live test menu item.
+ */
+export function isTestOrderItems(items: any): boolean {
+  if (!Array.isArray(items)) return false;
+  return items.some(
+    (item: any) =>
+      item?.id === 'test-menu-1pound' ||
+      item?.tag === 'TEST_MENU' ||
+      Boolean(item?.name?.includes('£1 Test'))
+  );
+}
+
+/**
+ * Returns true if an existing order is a confirmed/valid non-test order or
+ * already paid the one-off Reusable Dabba Deposit.
+ */
+export function hasOrderCoveredDabbaDeposit(order: any): boolean {
+  if (!order || !isOrderCountableInRevenue(order)) return false;
+  if (order.dabbaFeeApplied === true || Number(order.dabbaFee || 0) > 0) {
+    return true;
+  }
+  if (order.isRenewal === true) {
+    return true;
+  }
+  // Legacy real orders created before dabbaFeeApplied was stored
+  if (!isTestOrderItems(order.items) && order.dabbaFeeApplied === undefined) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Returns true if the customer has at least one prior valid order covering the
+ * one-off Reusable Dabba Deposit, meaning future orders must waive the fee.
+ */
+export function shouldWaiveDabbaDeposit(orders: any[]): boolean {
+  return Array.isArray(orders) && orders.some(hasOrderCoveredDabbaDeposit);
+}
+
+/**
+ * Computes the Reusable Dabba Deposit (£12.00 one-off for first real order,
+ * waived for empty carts, £1 test orders, and returning customers).
+ */
+export function computeDabbaDepositFee(params: {
+  isCartEmpty?: boolean;
+  items?: any[];
+  hasPaidDabbaDeposit?: boolean;
+}): number {
+  const { isCartEmpty = false, items, hasPaidDabbaDeposit = false } = params;
+  if (isCartEmpty || hasPaidDabbaDeposit || isTestOrderItems(items)) {
+    return 0;
+  }
+  return STANDARD_DABBA_DEPOSIT;
+}

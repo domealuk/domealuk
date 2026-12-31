@@ -1108,7 +1108,11 @@ const calculateNextDeliveryDatesCF = (baseDates = [], frequency = 'Delivery ever
  * Helper to compute recurring renewal amount with live dynamic Student Discount & ON/OFF toggle.
  */
 const computeDynamicRenewalPricingCF = async (db, baseOrder, globalSettings) => {
-  let baseSubtotal = Number(baseOrder.subtotal || baseOrder.total || 0);
+  let baseSubtotal = Number(baseOrder.subtotal || 0);
+  if (!baseSubtotal && baseOrder.total) {
+    const dabbaToExclude = baseOrder.dabbaFeeApplied ? Number(baseOrder.dabbaFee ?? 12.0) : 0;
+    baseSubtotal = Math.max(0, Math.round((Number(baseOrder.total) - dabbaToExclude) * 100) / 100);
+  }
   const studentDiscountEnabled = globalSettings.studentDiscountEnabled !== false;
   const dynamicPercent = Math.min(100, Math.max(0, Number(globalSettings.studentDiscount ?? 30)));
 

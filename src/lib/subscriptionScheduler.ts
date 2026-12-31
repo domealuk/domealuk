@@ -108,7 +108,11 @@ export function computeDynamicRenewalPricing(params: {
   const dynamicPercent = Math.min(100, Math.max(0, Number(globalSettings?.studentDiscount ?? 30)));
   const isApprovedStudent = userRecord?.studentStatus === 'Approved';
 
-  let baseSubtotal = Number(baseOrder?.subtotal || baseOrder?.total || 0);
+  let baseSubtotal = Number(baseOrder?.subtotal || 0);
+  if (!baseSubtotal && baseOrder?.total) {
+    const dabbaToExclude = baseOrder.dabbaFeeApplied ? Number(baseOrder.dabbaFee ?? 12.0) : 0;
+    baseSubtotal = Math.max(0, Math.round((Number(baseOrder.total) - dabbaToExclude) * 100) / 100);
+  }
 
   // For verified students, always calculate the discount off standard (originalPrice) rates
   // so the 25% introductory price and the dynamic student discount never stack.
