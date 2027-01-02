@@ -6,7 +6,7 @@ import { db } from '@/lib/firebase';
 import { useAuth } from '@/context/AuthContext';
 import { isAdminEmail, isSuperAdminEmail } from '@/lib/adminAuth';
 import { adminDeleteDoc, adminGetCollection } from '@/lib/adminFirestore';
-import { parseFirestoreDate, getTimestampMillis } from '@/lib/orderHelpers';
+import { isRenewalOrder, parseFirestoreDate, getTimestampMillis } from '@/lib/orderHelpers';
 import SuperAdminDeleteModal from '@/components/admin/SuperAdminDeleteModal';
 import { toast } from 'sonner';
 import {
@@ -292,15 +292,16 @@ export default function AdminHistoryClient() {
                         {order.address?.fullName || 'Unknown'}
                       </p>
                       <p className="text-xs text-muted-foreground">{order.address?.phone}</p>
-                      {order.stripeInvoiceId ? (
-                        <span className="inline-flex items-center gap-1 text-[10px] font-bold bg-purple-50 text-purple-700 border border-purple-200 px-1.5 py-0.5 rounded mt-1">
+                      {isRenewalOrder(order) && (
+                        <span className="inline-flex items-center gap-1 text-[10px] font-bold bg-purple-50 text-purple-700 border border-purple-200 px-1.5 py-0.5 rounded mt-1 mr-1">
                           🔁 Auto-Renewal
                         </span>
-                      ) : order.subscriptionFrequency ? (
+                      )}
+                      {order.subscriptionFrequency && (
                         <span className="inline-flex items-center gap-1 text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200 px-1.5 py-0.5 rounded mt-1">
                           🔁 {order.subscriptionFrequency}
                         </span>
-                      ) : null}
+                      )}
                       {order.subscriptionStatus === 'cancelled' && (
                         <span className="inline-flex items-center gap-1 text-[10px] font-bold bg-rose-50 text-rose-700 border border-rose-200 px-1.5 py-0.5 rounded mt-1">
                           ❌ Plan Cancelled

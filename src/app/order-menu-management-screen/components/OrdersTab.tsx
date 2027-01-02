@@ -759,19 +759,20 @@ export default function OrdersTab() {
                             )}
                           </div>
                           <div className="flex flex-wrap items-center gap-1">
-                            {order.stripeInvoiceId ? (
+                            {isRenewalOrder(order) && (
                               <span className="inline-flex items-center text-[10px] font-bold bg-purple-50 text-purple-800 border border-purple-200 px-2 py-0.5 rounded-full">
                                 Auto-Renewal
                               </span>
-                            ) : order.subscriptionFrequency ? (
+                            )}
+                            {order.subscriptionFrequency ? (
                               <span className="inline-flex items-center text-[10px] font-bold bg-emerald-50 text-emerald-800 border border-emerald-200 px-2 py-0.5 rounded-full">
                                 {order.subscriptionFrequency}
                               </span>
-                            ) : (
+                            ) : !isRenewalOrder(order) ? (
                               <span className="inline-flex items-center text-[10px] font-medium bg-gray-50 text-gray-600 border border-gray-200 px-2 py-0.5 rounded-full">
                                 One-Time
                               </span>
-                            )}
+                            ) : null}
                             {order.subscriptionStatus === 'cancelled' && (
                               <span className="inline-flex items-center text-[10px] font-bold bg-rose-50 text-rose-700 border border-rose-200 px-2 py-0.5 rounded-full">
                                 Cancelled
