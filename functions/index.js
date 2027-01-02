@@ -1071,6 +1071,52 @@ exports.sendOrderStatusUpdateNotification = onDocumentWritten(
 
 
 /**
+ * Helper to compute the initial recurring billing date (Saturday 23:59:59.999) respecting plan frequency.
+ */
+const getInitialNextBillingDateCF = (frequency = 'Delivery every 1 Week', fromDate = new Date()) => {
+  const lower = String(frequency || '').toLowerCase();
+  const cycleDays = lower.includes('4 week') || lower.includes('month') ? 28 : lower.includes('2 week') ? 14 : 7;
+  const d = new Date(fromDate);
+  const daysUntilSat = (6 - d.getDay() + 7) % 7 || 7;
+  d.setDate(d.getDate() + daysUntilSat + (cycleDays - 7));
+  d.setHours(23, 59, 59, 999);
+  return d;
+};
+
+/**
+ * Fallback lookup for a saved Worldpay token by namespace when webhook delivery was missed.
+ */
+const lookupWorldpayTokenByNamespaceCF = async (wpUser, wpPass, wpIsLive, namespace) => {
+  if (!wpUser || !namespace) return null;
+  try {
+    const baseUrl = wpIsLive ? 'https://access.worldpay.com' : 'https://try.access.worldpay.com';
+    const authString = wpPass ? `${wpUser}:${wpPass}` : wpUser;
+    const authHeader = `Basic ${Buffer.from(authString).toString('base64')}`;
+    const res = await fetch(`${baseUrl}/tokens?namespace=${encodeURIComponent(namespace)}`, {
+      method: 'GET',
+      headers: {
+        Authorization: authHeader,
+        Accept: 'application/vnd.worldpay.tokens-v3.hal+json',
+      },
+    });
+    if (!res.ok) return null;
+    const data = await res.json().catch(() => null);
+    if (!data || typeof data !== 'object') return null;
+    return (
+      data.tokenPaymentInstrument?.href ||
+      data._links?.['tokens:token']?.href ||
+      data._embedded?.tokens?.[0]?.tokenPaymentInstrument?.href ||
+      data._embedded?.tokens?.[0]?._links?.self?.href ||
+      data._embedded?.tokens?.[0]?._links?.['tokens:token']?.href ||
+      null
+    );
+  } catch (err) {
+    console.warn(`[Scheduler] Token lookup failed for namespace ${namespace}:`, err.message);
+    return null;
+  }
+};
+
+/**
  * Helper to calculate next delivery dates for a renewed subscription cycle.
  */
 const calculateNextDeliveryDatesCF = (baseDates = [], frequency = 'Delivery every 1 Week') => {
@@ -1208,11 +1254,7 @@ exports.processRecurringSubscriptionsScheduled = onSchedule(
       }
 
       if (!baseOrder.nextBillingDate) {
-        // Initialize nextBillingDate to upcoming Saturday midnight
-        const d = new Date();
-        const daysUntilSat = (6 - d.getDay() + 7) % 7 || 7;
-        d.setDate(d.getDate() + daysUntilSat);
-        d.setHours(23, 59, 59, 999);
+        const d = getInitialNextBillingDateCF(baseOrder.subscriptionFrequency, now);
         await docSnap.ref.update({ nextBillingDate: d.toISOString() });
         continue;
       }
@@ -1233,8 +1275,22 @@ exports.processRecurringSubscriptionsScheduled = onSchedule(
       const newOrderId = `VSL-REC-${Math.floor(10000 + Math.random() * 90000)}`;
       const nextDeliveryDates = calculateNextDeliveryDatesCF(baseOrder.deliveryDates || [], frequency);
 
-      // Verify that a valid Worldpay token exists. If no token, we CANNOT charge the card!
-      if (!baseOrder.worldpayTokenHref) {
+      // Verify that a valid Worldpay token exists (with namespace lookup fallback).
+      let tokenHref = baseOrder.worldpayTokenHref || null;
+      if (!tokenHref) {
+        const tokenNamespace =
+          baseOrder.worldpayTokenNamespace ||
+          `domeal-${String(orderId).replace(/[^a-zA-Z0-9._-]/g, '').replace(/^_+/, '')}`.substring(0, 64);
+        tokenHref = await lookupWorldpayTokenByNamespaceCF(wpUser, wpPass, wpIsLive, tokenNamespace);
+        if (tokenHref) {
+          await docSnap.ref.update({
+            worldpayTokenHref: tokenHref,
+            worldpayTokenNamespace: tokenNamespace,
+          });
+        }
+      }
+
+      if (!tokenHref) {
         console.warn(`[Scheduler] Order ${orderId} has no worldpayTokenHref. Cannot auto-charge. Marking past_due.`);
         await docSnap.ref.update({
           subscriptionStatus: 'past_due',
@@ -1258,7 +1314,11 @@ exports.processRecurringSubscriptionsScheduled = onSchedule(
         const endpoint = wpIsLive
           ? 'https://access.worldpay.com/payments'
           : 'https://try.access.worldpay.com/payments';
-        const authHeader = `Basic ${Buffer.from(`${wpUser}:${wpPass}`).toString('base64')}`;
+        const authHeader = `Basic ${Buffer.from(wpPass ? `${wpUser}:${wpPass}` : wpUser).toString('base64')}`;
+        const customerAgreement = { type: 'subscription', storedCardUsage: 'subsequent' };
+        if (baseOrder.worldpaySchemeReference) {
+          customerAgreement.schemeReference = baseOrder.worldpaySchemeReference;
+        }
         const wpRes = await fetch(endpoint, {
           method: 'POST',
           headers: {
@@ -1272,8 +1332,8 @@ exports.processRecurringSubscriptionsScheduled = onSchedule(
             instruction: {
               narrative: { line1: `DoMeal ${newOrderId}`.substring(0, 24) },
               value: { amount: Math.round(renewalAmount * 100), currency: 'GBP' },
-              customerAgreement: { type: 'subscription', storedCardUsage: 'subsequent' },
-              paymentInstrument: { type: 'card/token', href: baseOrder.worldpayTokenHref },
+              customerAgreement,
+              paymentInstrument: { type: 'card/tokenized', href: tokenHref },
             },
           }),
         });

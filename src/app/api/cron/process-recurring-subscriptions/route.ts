@@ -3,12 +3,17 @@ import { db } from '@/lib/firebase';
 import { dbAdmin } from '@/lib/firebase-admin';
 import { collection, query, where, getDocs, doc, getDoc, setDoc, updateDoc, serverTimestamp } from 'firebase/firestore';
 import { FieldValue as AdminFieldValue } from 'firebase-admin/firestore';
-import { chargeWorldpayRecurringPayment } from '@/lib/worldpay';
+import {
+  buildWorldpayTokenNamespace,
+  chargeWorldpayRecurringPayment,
+  lookupWorldpayTokenByNamespace,
+} from '@/lib/worldpay';
 import { sendPaymentDebitedEmail } from '@/lib/emailService';
 import {
   calculateNextDeliveryDates,
   computeDynamicRenewalPricing,
-  getNextSaturdayMidnight,
+  getBillingCycleDays,
+  getInitialNextBillingDate,
   isSubscriptionOrder,
 } from '@/lib/subscriptionScheduler';
 
@@ -87,8 +92,8 @@ async function handleProcessSubscriptions(req: NextRequest) {
         // Due if nextBillingDate has passed or is within 1 hour
         isDue = nextBilling.getTime() <= now.getTime() + 60 * 60 * 1000;
       } else {
-        // If nextBillingDate is not set, set it to the upcoming Saturday midnight and skip immediate debit
-        const nextSaturday = getNextSaturdayMidnight().toISOString();
+        // If nextBillingDate is not set, set it based on plan frequency and skip immediate debit
+        const nextSaturday = getInitialNextBillingDate(baseOrder.subscriptionFrequency).toISOString();
         if (dbAdmin) {
           await dbAdmin.collection('orders').doc(orderId).update({ nextBillingDate: nextSaturday });
         } else {
@@ -141,12 +146,33 @@ async function handleProcessSubscriptions(req: NextRequest) {
         continue; // Stripe handles its own billing and webhooks
       }
 
-      if (!baseOrder.worldpayTokenHref) {
-        results.failed.push({ orderId, reason: 'No Worldpay token stored on order' });
+      let tokenHref = baseOrder.worldpayTokenHref || null;
+      if (!tokenHref) {
+        const tokenNamespace =
+          baseOrder.worldpayTokenNamespace || buildWorldpayTokenNamespace(orderId);
+        tokenHref = await lookupWorldpayTokenByNamespace(tokenNamespace);
+        if (tokenHref) {
+          if (dbAdmin) {
+            await dbAdmin
+              .collection('orders')
+              .doc(orderId)
+              .update({ worldpayTokenHref: tokenHref, worldpayTokenNamespace: tokenNamespace });
+          } else {
+            await updateDoc(doc(db, 'orders', orderId), {
+              worldpayTokenHref: tokenHref,
+              worldpayTokenNamespace: tokenNamespace,
+            });
+          }
+        }
+      }
+
+      if (!tokenHref) {
+        results.failed.push({ orderId, reason: 'No stored card token for recurring debit' });
         if (dbAdmin) {
           await dbAdmin.collection('orders').doc(orderId).update({
             subscriptionStatus: 'past_due',
-            lastFailedBillingReason: 'No Worldpay token stored on order',
+            lastFailedBillingReason: 'No stored card token for recurring debit',
+            lastPaymentFailureReason: 'No stored card token for recurring debit',
           });
         }
         continue;
@@ -163,7 +189,8 @@ async function handleProcessSubscriptions(req: NextRequest) {
           currencyCode: 'GBP',
           customerEmail,
           description: `DoMeal Subscription ${newOrderId}`,
-          tokenHref: baseOrder.worldpayTokenHref,
+          tokenHref,
+          schemeReference: baseOrder.worldpaySchemeReference,
         });
 
         if (debitRes.success) {
@@ -238,12 +265,12 @@ async function handleProcessSubscriptions(req: NextRequest) {
       }
 
       // 5. Advance parent subscription billing date to next cycle
-      const isBiWeekly = frequency.toLowerCase().includes('2 week');
-      const isMonthly = frequency.toLowerCase().includes('4 week');
-      const daysToAdd = isMonthly ? 28 : isBiWeekly ? 14 : 7;
+      const daysToAdd = getBillingCycleDays(frequency);
 
       const nextSaturday = new Date(baseOrder.nextBillingDate ? new Date(baseOrder.nextBillingDate) : now);
-      nextSaturday.setDate(nextSaturday.getDate() + daysToAdd);
+      while (nextSaturday <= now) {
+        nextSaturday.setDate(nextSaturday.getDate() + daysToAdd);
+      }
       nextSaturday.setHours(23, 59, 59, 999);
 
       const parentUpdates: any = {

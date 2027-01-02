@@ -1,10 +1,11 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { dbAdmin } from '@/lib/firebase-admin';
 import { db } from '@/lib/firebase';
-import { doc, getDoc, updateDoc, serverTimestamp } from 'firebase/firestore';
+import { doc, getDoc, setDoc, updateDoc, serverTimestamp } from 'firebase/firestore';
 import { FieldValue as AdminFieldValue } from 'firebase-admin/firestore';
 import { sendOrderConfirmationEmails } from '@/lib/emailService';
-import { getNextSaturdayMidnight } from '@/lib/subscriptionScheduler';
+import { getInitialNextBillingDate } from '@/lib/subscriptionScheduler';
+import { extractWorldpayTokenHref } from '@/lib/worldpay';
 
 export async function POST(req: NextRequest) {
   try {
@@ -20,31 +21,46 @@ export async function POST(req: NextRequest) {
 
     // Worldpay event format
     // In Worldpay Access: transactionReference, eventType or eventDetails
+    const rawNamespace = body.eventDetails?.namespace || body.namespace || '';
+    const orderIdFromNamespace =
+      typeof rawNamespace === 'string' && rawNamespace.startsWith('domeal-')
+        ? rawNamespace.slice('domeal-'.length)
+        : '';
+
     const orderId =
       body.transactionReference ||
       body.eventDetails?.transactionReference ||
       body.cartId ||
       body.orderCode ||
-      body.customOrderId;
+      body.customOrderId ||
+      orderIdFromNamespace;
     const paymentStatus = body.status || body.eventType || body.eventDetails?.type || body.transStatus;
-    const tokenHref =
-      body.token?.href ||
-      body.eventDetails?.token?.href ||
-      body._links?.['tokens:token']?.href ||
-      body.tokenHref ||
+    const tokenHref = extractWorldpayTokenHref(body);
+    const schemeReference =
+      body.eventDetails?.schemeReference ||
+      body.schemeReference ||
+      body.eventDetails?.customerAgreement?.schemeReference ||
       null;
 
     if (!orderId) {
       return NextResponse.json({ received: true, note: 'No transactionReference found' });
     }
 
-    // If Worldpay sent a token creation event or tokenHref, save it on the order
-    if (tokenHref && dbAdmin) {
-      await dbAdmin
-        .collection('orders')
-        .doc(orderId)
-        .set({ worldpayTokenHref: tokenHref }, { merge: true })
-        .catch(() => {});
+    // If Worldpay sent a token creation event, tokenPaymentInstrument, or schemeReference, save it on the order
+    if (tokenHref || schemeReference) {
+      const tokenUpdates: Record<string, any> = {};
+      if (tokenHref) tokenUpdates.worldpayTokenHref = tokenHref;
+      if (schemeReference) tokenUpdates.worldpaySchemeReference = schemeReference;
+
+      if (dbAdmin) {
+        await dbAdmin
+          .collection('orders')
+          .doc(orderId)
+          .set(tokenUpdates, { merge: true })
+          .catch(() => {});
+      } else {
+        await setDoc(doc(db, 'orders', orderId), tokenUpdates, { merge: true }).catch(() => {});
+      }
     }
 
     const isSuccess =
@@ -91,7 +107,9 @@ export async function POST(req: NextRequest) {
         if (snap.exists) {
           orderData = snap.data();
           if (orderData.status === 'Pending Payment') {
-            const nextBillingDateIso = getNextSaturdayMidnight().toISOString();
+            const nextBillingDateIso = getInitialNextBillingDate(
+              orderData.subscriptionFrequency
+            ).toISOString();
             await orderRef.update({
               status: 'Order Received',
               subscriptionStatus: 'active',
@@ -99,6 +117,8 @@ export async function POST(req: NextRequest) {
               paymentMethod: 'worldpay',
               billingCycle: 1,
               nextBillingDate: nextBillingDateIso,
+              ...(tokenHref ? { worldpayTokenHref: tokenHref } : {}),
+              ...(schemeReference ? { worldpaySchemeReference: schemeReference } : {}),
               lastBilledAt: AdminFieldValue.serverTimestamp(),
               updatedAt: AdminFieldValue.serverTimestamp(),
             });
@@ -110,7 +130,9 @@ export async function POST(req: NextRequest) {
         if (snap.exists()) {
           orderData = snap.data();
           if (orderData.status === 'Pending Payment') {
-            const nextBillingDateIso = getNextSaturdayMidnight().toISOString();
+            const nextBillingDateIso = getInitialNextBillingDate(
+              orderData.subscriptionFrequency
+            ).toISOString();
             await updateDoc(orderRef, {
               status: 'Order Received',
               subscriptionStatus: 'active',
@@ -118,6 +140,8 @@ export async function POST(req: NextRequest) {
               paymentMethod: 'worldpay',
               billingCycle: 1,
               nextBillingDate: nextBillingDateIso,
+              ...(tokenHref ? { worldpayTokenHref: tokenHref } : {}),
+              ...(schemeReference ? { worldpaySchemeReference: schemeReference } : {}),
               lastBilledAt: serverTimestamp(),
               updatedAt: serverTimestamp(),
             });

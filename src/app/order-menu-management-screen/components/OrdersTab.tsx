@@ -37,6 +37,7 @@ import {
   isRenewalOrder,
   isSubscriptionOrder,
   isActiveSubscriptionPlan,
+  getSubscriptionScheduleSummary,
 } from '@/lib/orderHelpers';
 
 const statusOptions = [
@@ -784,16 +785,28 @@ export default function OrdersTab() {
                         {slotTime && <div className="text-[11px] text-muted-foreground">{slotTime}</div>}
                       </td>
                       <td className="px-3 py-3 text-xs text-muted-foreground whitespace-nowrap">
-                        {order.deliveryDates
-                          ? order.deliveryDates
-                            .map((d: string) =>
-                              new Date(d).toLocaleDateString('en-GB', {
-                                day: 'numeric',
-                                month: 'short',
-                              })
-                            )
-                            .join(', ')
-                          : order.deliveryDate || formatDate(order.createdAt)}
+                        <div>
+                          {order.deliveryDates
+                            ? order.deliveryDates
+                              .map((d: string) =>
+                                new Date(d).toLocaleDateString('en-GB', {
+                                  day: 'numeric',
+                                  month: 'short',
+                                })
+                              )
+                              .join(', ')
+                            : order.deliveryDate || formatDate(order.createdAt)}
+                        </div>
+                        {!order.isRenewal && order.subscriptionStatus === 'active' && order.nextBillingDate && (
+                          <div className="text-[10px] font-semibold text-emerald-700 mt-0.5">
+                            Next debit: {getSubscriptionScheduleSummary(order).nextBillingDateFormatted}
+                          </div>
+                        )}
+                        {order.subscriptionStatus === 'past_due' && (
+                          <div className="text-[10px] font-bold text-red-700 mt-0.5">
+                            Auto-debit failed
+                          </div>
+                        )}
                       </td>
                       <td className="px-3 py-3 font-bold text-xs sm:text-sm tabular-nums whitespace-nowrap">
                         <div>£{(order.total || 0).toFixed(2)}</div>
@@ -954,30 +967,63 @@ export default function OrdersTab() {
                     <span className="text-muted-foreground font-semibold">Subscription Status:</span>{' '}
                     <span className={`font-bold px-2 py-0.5 rounded text-[11px] ${selectedOrder.subscriptionStatus === 'active'
                         ? 'bg-green-100 text-green-800'
-                        : selectedOrder.subscriptionStatus === 'cancelled'
-                          ? 'bg-rose-100 text-rose-800'
-                          : selectedOrder.subscriptionStatus === 'payment_failed' || selectedOrder.status === 'Payment Failed'
-                            ? 'bg-red-100 text-red-800'
-                            : selectedOrder.subscriptionStatus === 'pending_payment'
-                              ? 'bg-amber-100 text-amber-800'
-                              : 'bg-gray-100 text-gray-700'
+                        : selectedOrder.subscriptionStatus === 'past_due'
+                          ? 'bg-red-100 text-red-800'
+                          : selectedOrder.subscriptionStatus === 'cancelled'
+                            ? 'bg-rose-100 text-rose-800'
+                            : selectedOrder.subscriptionStatus === 'payment_failed' || selectedOrder.status === 'Payment Failed'
+                              ? 'bg-red-100 text-red-800'
+                              : selectedOrder.subscriptionStatus === 'pending_payment'
+                                ? 'bg-amber-100 text-amber-800'
+                                : 'bg-gray-100 text-gray-700'
                       }`}>
                       {selectedOrder.subscriptionStatus
                         ? selectedOrder.subscriptionStatus === 'active'
                           ? 'Active'
-                          : selectedOrder.subscriptionStatus === 'cancelled'
-                            ? 'Cancelled'
-                            : selectedOrder.subscriptionStatus === 'payment_failed'
-                              ? 'Payment Failed'
-                              : selectedOrder.subscriptionStatus === 'pending_payment'
-                                ? 'Pending Payment'
-                                : selectedOrder.subscriptionStatus
+                          : selectedOrder.subscriptionStatus === 'past_due'
+                            ? 'Past Due (Debit Failed)'
+                            : selectedOrder.subscriptionStatus === 'cancelled'
+                              ? 'Cancelled'
+                              : selectedOrder.subscriptionStatus === 'payment_failed'
+                                ? 'Payment Failed'
+                                : selectedOrder.subscriptionStatus === 'pending_payment'
+                                  ? 'Pending Payment'
+                                  : selectedOrder.subscriptionStatus
                         : selectedOrder.subscriptionFrequency
                           ? 'Active'
                           : 'One-time Order'}
                     </span>
                   </div>
                 </div>
+                {(() => {
+                  const sched = getSubscriptionScheduleSummary(selectedOrder);
+                  if (selectedOrder.subscriptionStatus === 'active' && !selectedOrder.isRenewal && (sched.nextBillingDateFormatted || sched.nextDeliveryDateFormatted)) {
+                    return (
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs text-slate-700 mt-2 pt-2 border-t border-emerald-200/70">
+                        {sched.nextBillingDateFormatted && (
+                          <div>
+                            <span className="text-muted-foreground font-semibold">Next Auto-Debit:</span>{' '}
+                            <strong className="text-emerald-900">{sched.nextBillingDateFormatted} (11:59 PM)</strong>
+                          </div>
+                        )}
+                        {sched.nextDeliveryDateFormatted && (
+                          <div>
+                            <span className="text-muted-foreground font-semibold">Next Order Delivery:</span>{' '}
+                            <strong className="text-foreground">{sched.nextDeliveryDateFormatted}</strong>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  }
+                  if (selectedOrder.subscriptionStatus === 'past_due' && sched.failureReason) {
+                    return (
+                      <div className="mt-2 pt-2 border-t border-red-200 text-xs font-semibold text-red-700">
+                        Auto-Renewal Blocked: {sched.failureReason}
+                      </div>
+                    );
+                  }
+                  return null;
+                })()}
 
                 {/* Customer Lifetime Orders Summary */}
                 {(() => {

@@ -3,7 +3,7 @@ import { db } from '@/lib/firebase';
 import { dbAdmin } from '@/lib/firebase-admin';
 import { doc, setDoc, serverTimestamp } from 'firebase/firestore';
 import { FieldValue as AdminFieldValue } from 'firebase-admin/firestore';
-import { createWorldpayPaymentPage } from '@/lib/worldpay';
+import { buildWorldpayTokenNamespace, createWorldpayPaymentPage } from '@/lib/worldpay';
 import { resolveServerDabbaDeposit } from '@/lib/dabbaDepositServer';
 
 export async function POST(req: NextRequest) {
@@ -64,6 +64,8 @@ export async function POST(req: NextRequest) {
       validDeliveryDates = [d.toISOString().split('T')[0]];
     }
 
+    const worldpayTokenNamespace = buildWorldpayTokenNamespace(orderId);
+
     // 1. Create order in Firestore as 'Pending Payment'
     const orderPayload = {
       userId: userId || 'guest-user',
@@ -82,6 +84,7 @@ export async function POST(req: NextRequest) {
       deliverySlotId: deliverySlotId || null,
       notes: notes || '',
       paymentMethod: 'worldpay',
+      worldpayTokenNamespace,
       subscriptionFrequency: frequency || 'Delivery every 1 Week',
       subscriptionStatus: 'pending_payment',
       allergiesInfo: allergiesInfo || '',
@@ -120,6 +123,7 @@ export async function POST(req: NextRequest) {
       customerName: name,
       description: `DoMeal ${orderId}`,
       isSubscription: true,
+      tokenNamespace: worldpayTokenNamespace,
       successUrl,
       failureUrl,
       cancelUrl,

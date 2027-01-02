@@ -18,7 +18,7 @@ import { collection, query, orderBy, limit, onSnapshot, getDoc, doc } from 'fire
 import { db } from '@/lib/firebase';
 import { useAuth } from '@/context/AuthContext';
 import { isAdminEmail } from '@/lib/adminAuth';
-import { isOrderPaid, isOrderCountableInRevenue, parseFirestoreDate, getTimestampMillis } from '@/lib/orderHelpers';
+import { isOrderPaid, isOrderCountableInRevenue, parseFirestoreDate, getTimestampMillis, getSubscriptionScheduleSummary } from '@/lib/orderHelpers';
 import { adminGetCollection } from '@/lib/adminFirestore';
 import TestMenuToggleCard from '@/components/admin/TestMenuToggleCard';
 
@@ -543,6 +543,10 @@ export default function AdminDashboardClient() {
                         <span className="inline-flex items-center text-[10px] font-800 bg-green-50 text-green-700 px-2.5 py-0.5 rounded border border-green-200">
                           Active
                         </span>
+                      ) : selectedOrder.subscriptionStatus === 'past_due' ? (
+                        <span className="inline-flex items-center text-[10px] font-800 bg-red-50 text-red-700 px-2.5 py-0.5 rounded border border-red-200">
+                          Past Due (Auto-Debit Failed)
+                        </span>
                       ) : selectedOrder.subscriptionStatus === 'cancelled' ? (
                         <span className="inline-flex items-center text-[10px] font-800 bg-gray-100 text-gray-500 px-2.5 py-0.5 rounded border border-gray-200">
                           Cancelled
@@ -567,6 +571,35 @@ export default function AdminDashboardClient() {
                     </p>
                   </div>
                 </div>
+                {(() => {
+                  const sched = getSubscriptionScheduleSummary(selectedOrder);
+                  if (selectedOrder.subscriptionStatus === 'active' && !selectedOrder.isRenewal && (sched.nextBillingDateFormatted || sched.nextDeliveryDateFormatted)) {
+                    return (
+                      <div className="mt-3 pt-3 border-t border-border/50 grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                        {sched.nextBillingDateFormatted && (
+                          <div>
+                            <span className="text-muted-foreground font-600">Next Auto-Debit Date:</span>{' '}
+                            <span className="font-800 text-emerald-700">{sched.nextBillingDateFormatted} (11:59 PM)</span>
+                          </div>
+                        )}
+                        {sched.nextDeliveryDateFormatted && (
+                          <div>
+                            <span className="text-muted-foreground font-600">Next Order Delivery:</span>{' '}
+                            <span className="font-700 text-foreground">{sched.nextDeliveryDateFormatted}</span>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  }
+                  if (selectedOrder.subscriptionStatus === 'past_due' && sched.failureReason) {
+                    return (
+                      <div className="mt-3 pt-3 border-t border-red-200 text-xs font-700 text-red-700">
+                        Auto-Renewal Blocked: {sched.failureReason}
+                      </div>
+                    );
+                  }
+                  return null;
+                })()}
                 {selectedOrder.stripeSubscriptionId && (
                   <div className="mt-3 pt-3 border-t border-border/50 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                     <span className="text-xs text-muted-foreground font-600">

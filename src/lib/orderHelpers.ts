@@ -182,3 +182,75 @@ export function computeDabbaDepositFee(params: {
   }
   return STANDARD_DABBA_DEPOSIT;
 }
+
+export interface SubscriptionScheduleSummary {
+  nextBillingDate: Date | null;
+  nextBillingDateFormatted: string | null;
+  nextDeliveryDateFormatted: string | null;
+  failureReason: string | null;
+}
+
+/**
+ * Computes formatted next auto-debit date and projected next renewal delivery date
+ * for display across admin dashboards and customer order history.
+ */
+export function getSubscriptionScheduleSummary(order: any): SubscriptionScheduleSummary {
+  if (!order) {
+    return {
+      nextBillingDate: null,
+      nextBillingDateFormatted: null,
+      nextDeliveryDateFormatted: null,
+      failureReason: null,
+    };
+  }
+
+  const nextBillingDate = parseFirestoreDate(order.nextBillingDate);
+  const nextBillingDateFormatted = nextBillingDate
+    ? nextBillingDate.toLocaleDateString('en-GB', {
+        weekday: 'short',
+        day: 'numeric',
+        month: 'short',
+        year: 'numeric',
+        timeZone: 'Europe/London',
+      })
+    : null;
+
+  let nextDeliveryDateFormatted: string | null = null;
+  const freq = String(order.subscriptionFrequency || '').toLowerCase();
+  const daysToAdd =
+    freq.includes('4 week') || freq.includes('month') ? 28 : freq.includes('2 week') ? 14 : 7;
+
+  if (Array.isArray(order.deliveryDates) && order.deliveryDates.length > 0 && freq && freq !== 'none') {
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+    const projected = order.deliveryDates
+      .map((dStr: string) => {
+        const d = new Date(dStr);
+        if (Number.isNaN(d.getTime())) return null;
+        d.setDate(d.getDate() + daysToAdd);
+        while (d <= today) {
+          d.setDate(d.getDate() + 7);
+        }
+        return d.toLocaleDateString('en-GB', {
+          weekday: 'short',
+          day: 'numeric',
+          month: 'short',
+          year: 'numeric',
+        });
+      })
+      .filter(Boolean);
+    if (projected.length > 0) {
+      nextDeliveryDateFormatted = projected.join(', ');
+    }
+  }
+
+  const failureReason =
+    order.lastPaymentFailureReason || order.lastFailedBillingReason || null;
+
+  return {
+    nextBillingDate,
+    nextBillingDateFormatted,
+    nextDeliveryDateFormatted,
+    failureReason,
+  };
+}

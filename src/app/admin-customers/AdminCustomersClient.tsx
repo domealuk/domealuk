@@ -38,6 +38,7 @@ import {
   isSubscriptionOrder,
   parseFirestoreDate,
   getTimestampMillis,
+  getSubscriptionScheduleSummary,
 } from '@/lib/orderHelpers';
 
 const getEpochTime = (val: any): number => {
@@ -325,6 +326,7 @@ export default function AdminCustomersClient() {
       unpaidOrderCount: unpaidOrders.length,
       totalSpent,
       latestOrder,
+      latestSubOrder,
       orders: userOrders,
       subscriptionOrders,
       renewalOrders,
@@ -809,24 +811,28 @@ export default function AdminCustomersClient() {
                           <span
                             className={`text-[10px] font-extrabold px-2 py-0.5 rounded-md ${u.subscriptionStatus === 'active'
                               ? 'bg-emerald-100 text-emerald-800'
-                              : u.subscriptionStatus === 'cancelled'
-                                ? 'bg-rose-100 text-rose-800'
-                                : u.subscriptionStatus === 'unpaid'
-                                  ? 'bg-amber-100 text-amber-800'
-                                  : u.orderCount === 0
-                                    ? 'bg-blue-100 text-blue-800'
-                                    : 'bg-slate-100 text-slate-700'
+                              : u.subscriptionStatus === 'past_due'
+                                ? 'bg-red-100 text-red-800'
+                                : u.subscriptionStatus === 'cancelled'
+                                  ? 'bg-rose-100 text-rose-800'
+                                  : u.subscriptionStatus === 'unpaid'
+                                    ? 'bg-amber-100 text-amber-800'
+                                    : u.orderCount === 0
+                                      ? 'bg-blue-100 text-blue-800'
+                                      : 'bg-slate-100 text-slate-700'
                               }`}
                           >
                             {u.subscriptionStatus === 'active'
                               ? 'Active Plan'
-                              : u.subscriptionStatus === 'cancelled'
-                                ? 'Cancelled Plan'
-                                : u.subscriptionStatus === 'unpaid'
-                                  ? 'Unpaid / Abandoned'
-                                  : u.orderCount === 0
-                                    ? 'No Orders Placed Yet'
-                                    : 'One-Time / No Plan'}
+                              : u.subscriptionStatus === 'past_due'
+                                ? 'Past Due (Debit Failed)'
+                                : u.subscriptionStatus === 'cancelled'
+                                  ? 'Cancelled Plan'
+                                  : u.subscriptionStatus === 'unpaid'
+                                    ? 'Unpaid / Abandoned'
+                                    : u.orderCount === 0
+                                      ? 'No Orders Placed Yet'
+                                      : 'One-Time / No Plan'}
                           </span>
                         </div>
                         <div className="space-y-2.5 text-xs">
@@ -848,6 +854,34 @@ export default function AdminCustomersClient() {
                               {u.renewalOrders.length} renewals
                             </span>
                           </div>
+                          {u.latestSubOrder && (() => {
+                            const sched = getSubscriptionScheduleSummary(u.latestSubOrder);
+                            return (
+                              <>
+                                {u.subscriptionStatus === 'active' && sched.nextBillingDateFormatted && (
+                                  <div className="flex justify-between items-center pt-1.5 border-t border-slate-100">
+                                    <span className="text-slate-500 font-medium">Next Auto-Debit:</span>
+                                    <span className="font-extrabold text-emerald-800">
+                                      {sched.nextBillingDateFormatted}
+                                    </span>
+                                  </div>
+                                )}
+                                {u.subscriptionStatus === 'active' && sched.nextDeliveryDateFormatted && (
+                                  <div className="flex justify-between items-center">
+                                    <span className="text-slate-500 font-medium">Next Order Delivery:</span>
+                                    <span className="font-bold text-slate-900">
+                                      {sched.nextDeliveryDateFormatted}
+                                    </span>
+                                  </div>
+                                )}
+                                {u.subscriptionStatus === 'past_due' && sched.failureReason && (
+                                  <div className="pt-1.5 border-t border-red-100 text-[11px] font-semibold text-red-700 bg-red-50/70 px-2 py-1.5 rounded-md">
+                                    Renewal Blocked: {sched.failureReason}
+                                  </div>
+                                )}
+                              </>
+                            );
+                          })()}
                           {u.stripeSubscriptionId && (
                             <div className="pt-2 border-t border-dashed border-slate-200 flex flex-col gap-1.5">
                               <span className="text-[10px] text-slate-500 font-bold uppercase tracking-wider">

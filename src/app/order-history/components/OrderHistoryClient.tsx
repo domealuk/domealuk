@@ -22,7 +22,7 @@ import {
   CreditCard,
 } from 'lucide-react';
 import { useAuth } from '@/context/AuthContext';
-import { isOrderPaid } from '@/lib/orderHelpers';
+import { isOrderPaid, getSubscriptionScheduleSummary } from '@/lib/orderHelpers';
 import { collection, query, where, onSnapshot, doc, updateDoc, getDoc } from 'firebase/firestore';
 import { db } from '@/lib/firebase';
 import { toast } from 'sonner';
@@ -632,7 +632,7 @@ export default function OrderHistoryClient() {
                                   )}
                                   {order.subscriptionStatus === 'past_due' && (
                                     <span className="inline-flex items-center text-[10px] font-700 bg-red-50 text-red-600 px-2.5 py-0.5 rounded border border-red-200">
-                                      Payment Failed (Low Balance)
+                                      Auto-Debit Failed
                                     </span>
                                   )}
                                   {order.subscriptionStatus === 'cod' && (
@@ -641,6 +641,33 @@ export default function OrderHistoryClient() {
                                     </span>
                                   )}
                                 </div>
+                                {(() => {
+                                  const sched = getSubscriptionScheduleSummary(order);
+                                  if (order.subscriptionStatus === 'active' && !order.isRenewal && (sched.nextBillingDateFormatted || sched.nextDeliveryDateFormatted)) {
+                                    return (
+                                      <div className="mt-2 space-y-0.5 text-[11px] text-muted-foreground">
+                                        {sched.nextBillingDateFormatted && (
+                                          <p>
+                                            Next payment: <strong className="text-foreground">{sched.nextBillingDateFormatted} (11:59 PM)</strong>
+                                          </p>
+                                        )}
+                                        {sched.nextDeliveryDateFormatted && (
+                                          <p>
+                                            Next order delivery: <strong className="text-foreground">{sched.nextDeliveryDateFormatted}</strong>
+                                          </p>
+                                        )}
+                                      </div>
+                                    );
+                                  }
+                                  if (order.subscriptionStatus === 'past_due' && sched.failureReason) {
+                                    return (
+                                      <p className="mt-1.5 text-[11px] font-600 text-red-600">
+                                        {sched.failureReason}
+                                      </p>
+                                    );
+                                  }
+                                  return null;
+                                })()}
                               </div>
                             </div>
                           )}

@@ -5,7 +5,8 @@ import Stripe from 'stripe';
 import { FieldValue as AdminFieldValue } from 'firebase-admin/firestore';
 import { doc, getDoc, updateDoc, runTransaction, serverTimestamp } from 'firebase/firestore';
 import { sendOrderConfirmationEmails } from '@/lib/emailService';
-import { getNextSaturdayMidnight } from '@/lib/subscriptionScheduler';
+import { getInitialNextBillingDate } from '@/lib/subscriptionScheduler';
+import { buildWorldpayTokenNamespace, lookupWorldpayTokenByNamespace } from '@/lib/worldpay';
 
 export async function POST(req: NextRequest) {
   try {
@@ -29,6 +30,14 @@ export async function POST(req: NextRequest) {
       }
 
       if (existingOrder && (existingOrder.paymentMethod === 'worldpay' || !sessionId.startsWith('cs_'))) {
+        // Fallback: look up Worldpay token via namespace if webhook hasn't delivered it yet
+        const tokenNamespace =
+          existingOrder.worldpayTokenNamespace || buildWorldpayTokenNamespace(orderId);
+        let fetchedTokenHref: string | null = existingOrder.worldpayTokenHref || null;
+        if (!fetchedTokenHref) {
+          fetchedTokenHref = await lookupWorldpayTokenByNamespace(tokenNamespace);
+        }
+
         // Worldpay payment verification
         if (dbAdmin) {
           const orderRef = dbAdmin.collection('orders').doc(orderId);
@@ -37,8 +46,18 @@ export async function POST(req: NextRequest) {
             if (!orderSnap.exists) return;
             orderData = orderSnap.data();
 
+            const tokenUpdates: Record<string, any> = {};
+            if (fetchedTokenHref && !orderData.worldpayTokenHref) {
+              tokenUpdates.worldpayTokenHref = fetchedTokenHref;
+            }
+            if (!orderData.worldpayTokenNamespace) {
+              tokenUpdates.worldpayTokenNamespace = tokenNamespace;
+            }
+
             if (orderData.status === 'Pending Payment') {
-              const nextBillingDateIso = getNextSaturdayMidnight().toISOString();
+              const nextBillingDateIso = getInitialNextBillingDate(
+                orderData.subscriptionFrequency
+              ).toISOString();
               transaction.update(orderRef, {
                 status: 'Order Received',
                 subscriptionStatus: 'active',
@@ -46,20 +65,27 @@ export async function POST(req: NextRequest) {
                 paymentMethod: 'worldpay',
                 billingCycle: 1,
                 nextBillingDate: nextBillingDateIso,
+                ...tokenUpdates,
                 lastBilledAt: AdminFieldValue.serverTimestamp(),
                 updatedAt: AdminFieldValue.serverTimestamp(),
               });
+            } else if (Object.keys(tokenUpdates).length > 0) {
+              transaction.update(orderRef, {
+                ...tokenUpdates,
+                updatedAt: AdminFieldValue.serverTimestamp(),
+              });
+            }
 
-              const walletApplied = Number(orderData.walletApplied) || 0;
-              const userId = orderData.userId;
-              if (walletApplied > 0 && userId && userId !== 'guest-user') {
-                const userRef = dbAdmin.collection('users').doc(userId);
-                const userSnap = await transaction.get(userRef);
-                if (userSnap.exists) {
-                  const currentBalance = userSnap.data().walletBalance || 0;
-                  const newBalance = Math.max(0, currentBalance - walletApplied);
-                  transaction.update(userRef, { walletBalance: newBalance });
-                }
+            const walletApplied = Number(orderData.walletApplied) || 0;
+            const userId = orderData.userId;
+            if (walletApplied > 0 && !orderData.walletDebited && userId && userId !== 'guest-user') {
+              const userRef = dbAdmin.collection('users').doc(userId);
+              const userSnap = await transaction.get(userRef);
+              if (userSnap.exists) {
+                const currentBalance = userSnap.data().walletBalance || 0;
+                const newBalance = Math.max(0, currentBalance - walletApplied);
+                transaction.update(userRef, { walletBalance: newBalance });
+                transaction.update(orderRef, { walletDebited: true });
               }
             }
           });
@@ -70,8 +96,18 @@ export async function POST(req: NextRequest) {
             if (!orderSnap.exists()) return;
             orderData = orderSnap.data();
 
+            const tokenUpdates: Record<string, any> = {};
+            if (fetchedTokenHref && !orderData.worldpayTokenHref) {
+              tokenUpdates.worldpayTokenHref = fetchedTokenHref;
+            }
+            if (!orderData.worldpayTokenNamespace) {
+              tokenUpdates.worldpayTokenNamespace = tokenNamespace;
+            }
+
             if (orderData.status === 'Pending Payment') {
-              const nextBillingDateIso = getNextSaturdayMidnight().toISOString();
+              const nextBillingDateIso = getInitialNextBillingDate(
+                orderData.subscriptionFrequency
+              ).toISOString();
               transaction.update(orderRef, {
                 status: 'Order Received',
                 subscriptionStatus: 'active',
@@ -79,7 +115,13 @@ export async function POST(req: NextRequest) {
                 paymentMethod: 'worldpay',
                 billingCycle: 1,
                 nextBillingDate: nextBillingDateIso,
+                ...tokenUpdates,
                 lastBilledAt: serverTimestamp(),
+                updatedAt: serverTimestamp(),
+              });
+            } else if (Object.keys(tokenUpdates).length > 0) {
+              transaction.update(orderRef, {
+                ...tokenUpdates,
                 updatedAt: serverTimestamp(),
               });
             }

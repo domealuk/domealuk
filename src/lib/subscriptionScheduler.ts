@@ -3,6 +3,16 @@
  */
 
 /**
+ * Returns the billing/delivery cycle length in days for a subscription frequency string.
+ */
+export function getBillingCycleDays(frequency: string = 'Delivery every 1 Week'): number {
+  const lower = (frequency || '').toLowerCase();
+  if (lower.includes('4 week') || lower.includes('month')) return 28;
+  if (lower.includes('2 week')) return 14;
+  return 7;
+}
+
+/**
  * Returns the upcoming Saturday at 23:59:59.999 (UK billing cut-off).
  * If today is Saturday, moves to next week's Saturday unless specified otherwise.
  */
@@ -15,6 +25,23 @@ export function getNextSaturdayMidnight(fromDate: Date = new Date()): Date {
   }
   d.setDate(d.getDate() + daysUntilSaturday);
   d.setHours(23, 59, 59, 999);
+  return d;
+}
+
+/**
+ * Computes the first auto-renewal billing date (Saturday 23:59:59.999) based on
+ * the subscription frequency so bi-weekly (2 weeks) and 4-weekly plans wait
+ * their full cycle instead of renewing on the very next Saturday.
+ */
+export function getInitialNextBillingDate(
+  frequency: string = 'Delivery every 1 Week',
+  fromDate: Date = new Date()
+): Date {
+  const d = getNextSaturdayMidnight(fromDate);
+  const extraDays = getBillingCycleDays(frequency) - 7;
+  if (extraDays > 0) {
+    d.setDate(d.getDate() + extraDays);
+  }
   return d;
 }
 
@@ -37,9 +64,7 @@ export function formatRenewalDateString(date: Date): string {
  * Calculates upcoming delivery dates for a renewed cycle based on plan frequency.
  */
 export function calculateNextDeliveryDates(baseDates: string[] = [], frequency: string = 'Delivery every 1 Week'): string[] {
-  const isBiWeekly = frequency.toLowerCase().includes('2 week');
-  const isMonthly = frequency.toLowerCase().includes('4 week') || frequency.toLowerCase().includes('month');
-  const daysToAdd = isMonthly ? 28 : isBiWeekly ? 14 : 7;
+  const daysToAdd = getBillingCycleDays(frequency);
 
   const today = new Date();
   today.setHours(0, 0, 0, 0);
