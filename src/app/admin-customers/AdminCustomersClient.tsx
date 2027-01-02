@@ -699,6 +699,15 @@ export default function AdminCustomersClient() {
                           <span className="inline-block animate-spin text-[10px]">🔁</span>
                           <span>{u.subscriptionFrequency || 'Active Subscription'}</span>
                         </span>
+                      ) : u.subscriptionStatus === 'past_due' ? (
+                        <span className="inline-flex items-center gap-1.5 text-xs font-bold bg-red-50 text-red-800 border border-red-200/90 px-2.5 py-1.5 rounded-lg whitespace-nowrap shadow-2xs">
+                          <XCircle size={13} className="text-red-600 shrink-0" />
+                          <span>
+                            {u.subscriptionFrequency
+                              ? `${u.subscriptionFrequency} · Past Due`
+                              : 'Past Due (Debit Failed)'}
+                          </span>
+                        </span>
                       ) : u.subscriptionStatus === 'cancelled' ? (
                         <span className="inline-flex items-center gap-1.5 text-xs font-bold bg-rose-50 text-rose-800 border border-rose-200/90 px-2.5 py-1.5 rounded-lg whitespace-nowrap shadow-2xs">
                           <XCircle size={13} className="text-rose-600 shrink-0" />

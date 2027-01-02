@@ -311,7 +311,19 @@ export default function AdminHistoryClient() {
                       {order.items?.map((i: any) => `${i.qty}x ${i.name}`).join(', ')}
                     </td>
                     <td className="px-5 py-4 text-muted-foreground whitespace-nowrap text-xs">
-                      {parseFirestoreDate(order.createdAt)?.toLocaleDateString('en-GB') || 'Unknown'}
+                      {Array.isArray(order.deliveryDates) && order.deliveryDates.length > 0
+                        ? order.deliveryDates
+                            .map((d: string) =>
+                              new Date(d).toLocaleDateString('en-GB', { timeZone: 'Europe/London' })
+                            )
+                            .join(', ')
+                        : order.deliveryDate
+                          ? new Date(order.deliveryDate).toLocaleDateString('en-GB', {
+                              timeZone: 'Europe/London',
+                            })
+                          : parseFirestoreDate(order.createdAt)?.toLocaleDateString('en-GB', {
+                              timeZone: 'Europe/London',
+                            }) || 'Unknown'}
                     </td>
                     <td className="px-5 py-4 font-700 tabular-nums text-foreground">
                       £{(order.total || 0).toFixed(2)}
